@@ -71,6 +71,21 @@ class Settings(BaseSettings):
         return self.jwt_private_key.get_secret_value(), self.jwt_public_key
 
 
+class SeedSettings(BaseSettings):
+    """Passwords of the demo accounts, read only by ``python -m app.cli.seed``
+    from ``SEED_*`` variables or a git-ignored ``.env.seed`` file."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="SEED_", env_file=".env.seed", extra="ignore"
+    )
+
+    admin_password: SecretStr = Field(min_length=12)
+    organizer_a_password: SecretStr = Field(min_length=12)
+    organizer_b_password: SecretStr = Field(min_length=12)
+    attendee_a_password: SecretStr = Field(min_length=12)
+    attendee_b_password: SecretStr = Field(min_length=12)
+
+
 def _parse_cidrs(value: str) -> tuple[IPv4Network | IPv6Network, ...]:
     return tuple(
         ip_network(part.strip(), strict=False)

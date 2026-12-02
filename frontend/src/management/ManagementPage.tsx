@@ -277,7 +277,7 @@ function Roster({sessionId}: {sessionId: string}) {
         .map((entry) => (
           <div key={entry.participation_id}>
             {entry.display_name} — {entry.state}
-            {entry.position !== undefined && ` (#${entry.position})`}
+            {entry.position != null && ` (#${entry.position})`}
           </div>
         ))}
     </div>

@@ -116,6 +116,20 @@ services:
       retries: 5
       start_period: 5s
 
+  # On demand only: docker compose run --rm seed [step] [--reset --yes]
+  seed:
+    build: .
+    profiles: [seed]
+    entrypoint: ["/app/.venv/bin/python", "-m", "app.cli.seed"]
+    command: ["all"]
+    env_file:
+      - path: .env.seed
+        required: false
+    environment: *app-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
   postgres:
     image: postgres:18
     environment:

@@ -233,6 +233,7 @@ The API, workers, and WebSocket gateway share one Python package and image. Diff
 │   └── cli/                          # One-off commands
 │       ├── bootstrap_admin.py
 │       ├── export_openapi.py
+│       ├── seed/                     # Demo accounts and data
 │       └── promotion_report.py       # Promotion latency from history (Section 14)
 ├── migrations/                       # Alembic environment and revisions
 ├── alembic.ini
@@ -275,6 +276,7 @@ The API, workers, and WebSocket gateway share one Python package and image. Diff
 | WebSocket gateway | `uvicorn app.realtime.gateway.main:app` | `app/realtime/gateway/main.py` |
 | Workers | `python -m app.workers` | `app/workers/__main__.py` |
 | Administrator bootstrap | `python -m app.cli.bootstrap_admin` | `app/cli/bootstrap_admin.py` |
+| Demo data | `python -m app.cli.seed <step>` | `app/cli/seed/__main__.py` |
 | OpenAPI export for CI | `python -m app.cli.export_openapi` | `app/cli/export_openapi.py` |
 | Promotion latency report | `python -m app.cli.promotion_report [--since ISO-8601] [--session UUID]` | `app/cli/promotion_report.py` |
 
@@ -1178,6 +1180,8 @@ All processes read configuration from environment variables through `app/core/co
 | `WORKER_SCAN_BATCH_SIZE` | `100` | Workers | Candidates taken per scan. The default is a starting value to be adjusted from load tests. |
 | `WORKER_METRICS_PORT` | `9100` | Workers | Port of the worker HTTP server for `/health/live`, `/health/ready`, and `/metrics` (Section 13.3). Not the API port. |
 | `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` | None; password is secret | Bootstrap command | First administrator account. The application processes do not read them. |
+
+The demo seed alone also reads `SEED_ADMIN_PASSWORD`, `SEED_ORGANIZER_A_PASSWORD`, `SEED_ORGANIZER_B_PASSWORD`, `SEED_ATTENDEE_A_PASSWORD`, and `SEED_ATTENDEE_B_PASSWORD`, from `.env.seed` or a Kubernetes Secret. `.env.seed.example` lists them.
 
 The gateway needs no signing key: it authenticates connections through Redis tickets, which carry the account ID and access-token expiry. It reads PostgreSQL only for the account-state and ownership checks in Section 10.2.
 

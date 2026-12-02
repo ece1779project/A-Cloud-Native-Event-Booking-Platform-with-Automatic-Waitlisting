@@ -1,0 +1,40 @@
+# Demonstration data, run by hand like the migration Job and excluded from the
+# Kustomizations. Passwords come from the ticketbooking-seed Secret.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ticketbooking-seed
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: seed
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: seed
+          image: ticketbooking-app:latest
+          imagePullPolicy: IfNotPresent
+          # For a clean slate: args [all, --reset, --yes]. It deletes ALL data.
+          command: [/app/.venv/bin/python, -m, app.cli.seed]
+          args: [all]
+          envFrom:
+            - configMapRef:
+                name: ticketbooking-config
+            - secretRef:
+                name: ticketbooking-seed
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ticketbooking-secrets
+                  key: database-url
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi

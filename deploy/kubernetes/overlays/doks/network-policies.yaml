@@ -13,7 +13,7 @@ spec:
             matchExpressions:
               - key: app.kubernetes.io/name
                 operator: In
-                values: [api, websocket, worker, migration, postgres-exporter]
+                values: [api, websocket, worker, migration, seed, postgres-exporter]
       ports:
         - protocol: TCP
           port: 5432

@@ -39,13 +39,14 @@ Never commit a rendered Secret or real TLS/JWT key.
 
 ## Minikube
 
-Build the application image inside minikube:
+Build both images and load them into minikube. This works with any container
+runtime.
 
 ```sh
 minikube start
-eval "$(minikube docker-env)"
 docker build -t ticketbooking-app:dev .
 docker build -f frontend/Dockerfile -t ticketbooking-frontend:dev .
+minikube image load ticketbooking-app:dev ticketbooking-frontend:dev
 ```
 
 Start PostgreSQL and Redis before migration:
@@ -78,7 +79,9 @@ kubectl -n ticketbooking rollout status deployment/websocket --timeout=5m
 kubectl -n ticketbooking rollout status deployment/worker --timeout=5m
 ```
 
-API, WebSocket, and frontend NodePorts are `30080`, `30081`, and `30082`.
+API, WebSocket, and frontend NodePorts are `30080`, `30081`, and `30082`. The
+frontend's nginx proxy uses Docker's DNS address, so on minikube it serves the
+pages but cannot reach the API. Use the Vite proxy described in the root README.
 
 ## DOKS
 
@@ -111,6 +114,27 @@ kubectl apply -k deploy/kubernetes/overlays/doks
 
 Do not raise API or WebSocket HPA maxima until the PostgreSQL connection
 budget has been recalculated.
+
+## Demo data
+
+Seed after the workloads are ready, on minikube or DOKS. Generate the passwords
+once, keep `.env.seed` private, and set `APP_IMAGE` to the deployed image
+(`ticketbooking-app:dev` on minikube).
+
+```sh
+uv run python -m app.cli.seed credentials
+kubectl -n ticketbooking create secret generic ticketbooking-seed --from-env-file=.env.seed
+kubectl -n ticketbooking delete job ticketbooking-seed --ignore-not-found
+kubectl set image -f deploy/kubernetes/base/seed.yaml \
+  seed="$APP_IMAGE" --local -o yaml |
+  kubectl apply -n ticketbooking -f -
+kubectl -n ticketbooking wait --for=condition=complete job/ticketbooking-seed --timeout=5m
+kubectl -n ticketbooking logs job/ticketbooking-seed
+```
+
+The Job can be repeated; it adds only what is missing. To restore the original
+demo state, change `args` in `seed.yaml` to `[all, --reset, --yes]` and run it
+again. A reset deletes all application data.
 
 ## Validation
 
