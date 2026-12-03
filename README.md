@@ -119,7 +119,7 @@ Sign in as the administrator and open **Accounts** to change a role or disable a
 
 ## Development Guide
 
-**Credentials sent to TA.** Running the project locally does not need them; the steps below create local credentials.
+**Credentials sent to TA.** They are for signing in to the deployed site. For a local run, the steps below generate separate passwords in `.env` and `.env.seed`.
 
 ### Environment setup
 
