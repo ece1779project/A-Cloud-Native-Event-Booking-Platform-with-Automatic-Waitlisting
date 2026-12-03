@@ -15,6 +15,10 @@ load-test-only password. Create one published event/session with:
 - at least 100 distinct eligible accounts;
 - workers, Redis, and WebSocket gateway running normally.
 
+For the mixed test, `uv run python tests/load/prepare.py <host> 50` registers the
+accounts and prints the ID of a seeded 25-seat session. Raise
+`LOGIN_LIMIT_PER_MINUTE` while the accounts sign in from one address.
+
 Never use real user credentials or production data.
 
 ```sh

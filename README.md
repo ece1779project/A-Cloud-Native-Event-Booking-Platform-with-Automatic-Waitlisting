@@ -202,29 +202,54 @@ docker compose run --rm backup backup
 docker compose run --rm backup drill
 ```
 
-### Run the tests
+### Automated tests
+
+**Backend and frontend.** Start a test database, then run both test suites.
 
 ```sh
 docker run -d --rm --name booking-test-db -p 55432:5432 -e POSTGRES_USER=test \
   -e POSTGRES_PASSWORD=test -e POSTGRES_DB=booking_test postgres:18
 export TEST_DATABASE_URL=postgresql+asyncpg://test:test@127.0.0.1:55432/booking_test
 uv run pytest
-ACCEPTANCE_ROUNDS=10 uv run pytest tests/concurrency
 (cd frontend && npm ci && npm test)
+```
+
+**Overbooking.** 100 users compete for 20 seats. In each round they send 1,000 commands in total to book, confirm, cancel, and join the waitlist. This runs 10 rounds.
+
+```sh
+ACCEPTANCE_ROUNDS=10 uv run pytest tests/concurrency/test_acceptance.py -k capacity_round -s
+
+# Stop the test database
 docker stop booking-test-db
 ```
 
-The main results below were measured locally on 2 December 2026.
+**Load test.** 50 users send about 50 requests per second to a 25-seat session for five minutes. 70% are reads and 30% are booking commands. The system must be running with the demo data.
+
+```sh
+# Allow 50 users to sign in at once
+LOGIN_LIMIT_PER_MINUTE=1000 docker compose up -d --wait api
+export LOAD_SESSION_ID=$(uv run python tests/load/prepare.py)
+uv run locust -f tests/load/locustfile.py --headless --tags mixed \
+  --host http://localhost:8000 --users 50 --spawn-rate 10 --run-time 5m --reset-stats
+
+# Set the login limit back to normal
+docker compose up -d --wait api
+# Remove the test users: deletes all data and restores the demo data
+docker compose run --rm seed all --reset --yes
+```
+
+**Results.** We ran these tests on our own computer on 2 December 2026.
 
 | Test | Result |
 | --- | --- |
-| 10 rounds of 1,000 concurrent commands on a 20-seat session | No overbooking, duplicate booking, or queue jumping |
-| Time from a released seat to the next offer (95th percentile) | 1.04 s after expiry, 0.004 s after cancellation |
+| Overbooking: 100 users, 20 seats, 10 rounds of 1,000 commands | All 10 rounds passed: no overbooking, double booking, or queue jumping |
+| Load test: 14,633 requests at 49.7 per second, one API container | 95th percentile 8 ms for reads, 16 ms for new commands; no 5xx or 429 responses, no overbooking |
+| Time from a released seat to the next offer (95th percentile) | 1.02 s after expiry, 0.004 s after cancellation |
 | PostgreSQL pod deleted on minikube | All registrations and queue positions kept |
 | API under load on minikube | Scaled from 2 to 3 replicas |
 | Damaged data restored from backup | Recovered, with matching checksums |
 
-The cloud deployment, its HTTPS and scaling, the load test, and backup to Spaces have **not yet been tested** (**TODO** after deployment).
+The load test ran with the client and server on one Apple M4 Pro, so it does not predict cloud latency. The cloud deployment, its HTTPS and scaling, a cloud load test, and backup to Spaces have **not yet been tested** (**TODO** after deployment).
 
 ### Run on Kubernetes
 
@@ -249,7 +274,7 @@ Our deployment target is DigitalOcean Kubernetes. The [deployment runbook](deplo
 
 **Jiawei** (`yinjw00`) worked on booking and the API: the database models, migrations, and triggers ([PR 3](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/3)), the OpenAPI contract ([PR 6](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/6)), authentication, accounts, and rate limiting ([PR 9](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/9)), event management and booking commands ([PR 10](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/10)), and safe retries for management commands ([PR 13](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/13), [PR 14](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/14)).
 
-**Jianye Zhou** (`Anthony2336`) worked on the waitlist, workers, and backup and recovery: the PRD, the Compose setup and project skeleton ([PR 4](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/4)), database improvements ([PR 5](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/5)), waitlist promotion, expiration, and the background worker ([PR 8](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/8)), the decline and leave commands with concurrency and acceptance tests ([PR 12](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/12)), demo data, Redis outage handling and deployment fixes ([PR 16](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/16)), and automated backups with restore checks ([PR 17](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/17)).
+**Jianye Zhou** (`Anthony2336`) worked on the waitlist, workers, and backup and recovery: the PRD, the Compose setup([PR 4](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/4)), database improvements ([PR 5](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/5)), waitlist promotion, expiration, and the background worker ([PR 8](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/8)), the decline and leave commands with concurrency and acceptance tests ([PR 12](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/12)), demo data, Redis outage handling and deployment fixes ([PR 16](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/16)), and automated backups with restore checks ([PR 17](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/17)).
 
 **Yifeng He** (`jasonhaha25`) worked on real-time updates and the cloud: the technical design ([PR 1](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/1)), the real-time protocol ([PR 7](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/7)), the WebSocket gateway, frontend, Kubernetes manifests, monitoring, and load scenarios ([PR 11](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/11)), and the final code cleanup ([PR 15](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/15)).
 
