@@ -3,6 +3,7 @@ kind: Kustomization
 
 resources:
   - ../../base
+  - object-store.yaml
 
 images:
   - name: ticketbooking-app
@@ -11,8 +12,21 @@ images:
   - name: ticketbooking-frontend
     newName: ticketbooking-frontend
     newTag: dev
+  - name: ticketbooking-backup
+    newName: ticketbooking-backup
+    newTag: dev
 
 patches:
+  - target:
+      kind: ConfigMap
+      name: backup-config
+    patch: |-
+      - op: replace
+        path: /data/BACKUP_S3_PROVIDER
+        value: Rclone
+      - op: replace
+        path: /data/BACKUP_S3_ENDPOINT
+        value: http://object-store.ticketbooking.svc.cluster.local:9000
   - target:
       kind: Deployment
       name: api|frontend|websocket|worker

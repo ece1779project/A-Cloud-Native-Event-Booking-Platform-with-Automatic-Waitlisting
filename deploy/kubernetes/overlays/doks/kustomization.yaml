@@ -1,6 +1,8 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
+namespace: ticketbooking
+
 resources:
   - ../../base
   - gateway.yaml
@@ -14,8 +16,23 @@ images:
   - name: ticketbooking-frontend
     newName: registry.digitalocean.com/ticketbooking/frontend
     newTag: latest
+  - name: ticketbooking-backup
+    newName: registry.digitalocean.com/ticketbooking/backup
+    newTag: latest
 
 patches:
+  # Spaces in another region than the cluster. Bucket names are global: replace
+  # the placeholder with your own.
+  - target:
+      kind: ConfigMap
+      name: backup-config
+    patch: |-
+      - op: replace
+        path: /data/BACKUP_S3_ENDPOINT
+        value: nyc3.digitaloceanspaces.com
+      - op: replace
+        path: /data/BACKUP_S3_BUCKET
+        value: ticketbooking-backups
   - target:
       kind: ConfigMap
       name: ticketbooking-config

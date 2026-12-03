@@ -13,6 +13,7 @@ resources:
   - api.yaml
   - websocket.yaml
   - worker.yaml
+  - backup.yaml
 
 labels:
   - pairs:

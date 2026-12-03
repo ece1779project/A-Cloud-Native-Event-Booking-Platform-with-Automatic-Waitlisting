@@ -77,3 +77,47 @@ groups:
           severity: warning
         annotations:
           summary: Unexpected HTTP 5xx ratio is above 5 percent
+
+  - name: ticketbooking-backup
+    rules:
+      - alert: DatabaseBackupFailed
+        expr: database_backup_last_run_success{operation="backup"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: The last database backup failed
+
+      # Hourly runs: one may fail, two in a row may not.
+      - alert: DatabaseBackupStale
+        expr: time() - database_backup_last_success_timestamp_seconds{operation="backup"} > 7800
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: No database backup has succeeded for more than two hours
+
+      # Never backed up, or the Pushgateway restarted and no run followed.
+      - alert: DatabaseBackupMissing
+        expr: absent(database_backup_last_success_timestamp_seconds{operation="backup"})
+        for: 2h
+        labels:
+          severity: critical
+        annotations:
+          summary: No successful database backup has been reported
+
+      - alert: DatabaseRestoreDrillFailed
+        expr: database_backup_last_run_success{operation="drill"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: The latest backup could not be restored and verified
+
+      - alert: DatabaseRestoreDrillStale
+        expr: time() - database_backup_last_success_timestamp_seconds{operation="drill"} > 176400
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: No restore drill has succeeded for more than two days

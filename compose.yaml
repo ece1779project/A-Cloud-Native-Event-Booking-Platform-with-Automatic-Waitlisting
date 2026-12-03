@@ -163,6 +163,53 @@ services:
       postgres:
         condition: service_healthy
 
+  # Backs up at start and every hour. Other commands run on demand:
+  #   docker compose run --rm backup list | drill | restore latest NAME
+  backup:
+    build: deploy/backup
+    command: [schedule]
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB:?}
+      PGUSER: ${POSTGRES_USER:?}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+      BACKUP_S3_PROVIDER: ${BACKUP_S3_PROVIDER:-Rclone}
+      BACKUP_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:-http://object-store:9000}
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-ticketbooking-backups}
+      BACKUP_S3_ACCESS_KEY_ID: ${BACKUP_S3_ACCESS_KEY_ID:-local-backup}
+      BACKUP_S3_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET_ACCESS_KEY:-local-backup-secret}
+      BACKUP_PREFIX: ${BACKUP_PREFIX:-postgres}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
+      BACKUP_KEEP_MIN: ${BACKUP_KEEP_MIN:-24}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-3600}
+      BACKUP_PUSHGATEWAY_URL: http://pushgateway:9091
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      object-store:
+        condition: service_healthy
+      pushgateway:
+        condition: service_started
+
+  # Local stand-in for DigitalOcean Spaces.
+  object-store:
+    build: deploy/backup
+    command: [serve-s3]
+    environment:
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-ticketbooking-backups}
+      BACKUP_S3_ACCESS_KEY_ID: ${BACKUP_S3_ACCESS_KEY_ID:-local-backup}
+      BACKUP_S3_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET_ACCESS_KEY:-local-backup-secret}
+    volumes:
+      - backup_data:/data
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  pushgateway:
+    image: prom/pushgateway:v1.11.2
+
   redis-exporter:
     image: oliver006/redis_exporter:v1.76.0
     environment:
@@ -193,6 +240,8 @@ services:
         condition: service_started
       redis-exporter:
         condition: service_started
+      pushgateway:
+        condition: service_started
 
   grafana:
     image: grafana/grafana:12.1.1
@@ -215,3 +264,4 @@ volumes:
   redis_data:
   prometheus_data:
   grafana_data:
+  backup_data:

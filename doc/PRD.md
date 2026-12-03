@@ -30,6 +30,7 @@ No operational data is currently available. The baseline for every metric is “
 | Status visibility | With a healthy WebSocket connection, P95 ≤ 2 seconds from transaction commit to display of the new state. Synchronize authoritative state within 5 seconds of reconnection. Record at least 100 state changes using client and server timestamps. | Frontend/backend integration |
 | Basic API performance | With fixed cloud resources and replica counts, warm up the system, then test for 5 minutes at a total of 50 requests/second with an approximately 7:3 read/write ratio. P95 ≤ 1 second for both ordinary queries and business writes; unexpected 5xx responses < 1%. Count expected business rejections separately; the target load should not continuously trigger 429 responses. | Cloud performance acceptance |
 | Persistence and recovery | Restart the API, workers, WebSocket gateway, and database Pod separately. Committed bookings, waitlist ordering, and original deadlines must remain intact. Process the test backlog within 30 seconds after dependencies become healthy, without allocating seats twice. | Failure recovery acceptance |
+| Backup and recovery | Back up hourly to storage outside the cluster, so that at most about 1 hour of committed data can be lost. Restore the latest backup into an empty database and match every table's row count and checksum, the constraints, the triggers, and zero capacity violations. Record the recovery time; the target is 30 minutes after an operator starts. | Final acceptance |
 | Scaling correctness | In an environment with spare resources, trigger HPA scale-out and scale-in for the API and WebSocket gateway. Record replica counts, latency, throughput, and database connections. Capacity rules must hold throughout, and disconnected clients must be able to recover their state. | Final acceptance |
 
 All performance reports must record machine specifications, resource limits, replica counts, dataset size, request mix, and measurement methods. If initial tests miss a target, investigate the cause first. Any target adjustment must have its rationale recorded by the project team; changing metrics must not substitute for fixing correctness defects.
@@ -50,7 +51,7 @@ P0 requirements are prerequisites for a complete business workflow. P1 requireme
 
 This release includes standard registration and login, role-based access control, event and session management, one-seat-per-person booking, temporary holds, simulated payment confirmation, cancellation, automatic expiration, FIFO waitlisting, real-time status updates, containerization, persistence, monitoring, and cloud deployment. An event may contain multiple sessions, each with independent capacity accounting and a separate queue.
 
-This release excludes real payments, refunds, seat selection, ticket-type pricing, group purchases, transfers, check-in or ticket validation, complex event recommendations, and native mobile applications. It does not check scheduling conflicts across sessions. Email and SMS notifications, waitlist priorities, an additional payment step after accepting a waitlist offer, multi-region disaster recovery, and automatic database failover are deferred for future evaluation and are not current acceptance conditions.
+This release excludes real payments, refunds, seat selection, ticket-type pricing, group purchases, transfers, check-in or ticket validation, complex event recommendations, and native mobile applications. It does not check scheduling conflicts across sessions. Email and SMS notifications, waitlist priorities, an additional payment step after accepting a waitlist offer, multi-region disaster recovery, point-in-time recovery, and automatic database failover are deferred for future evaluation and are not current acceptance conditions.
 
 Redis inventory pre-deduction is an optional performance experiment only. PostgreSQL guarantees inventory correctness in the baseline implementation. Additional cache-consistency complexity must not be introduced into the core booking path without a controlled comparison.
 
@@ -285,8 +286,13 @@ Acceptance covers successful commits with lost responses, retries across replica
 - **NFR-01.24** Resynchronize state after recovery.
 - **NFR-01.25** Store database times in UTC and display an explicit time zone.
 - **NFR-01.26** Confirmation and expiration checks must use a valid current database time after acquiring the relevant concurrency controls, rather than a stale time obtained before waiting for a lock.
+- **NFR-01.27** Back up PostgreSQL automatically, at least hourly, to private object storage outside the cluster, without stopping bookings.
+- **NFR-01.28** A backup is one consistent snapshot. It counts as complete only after the uploaded copy has been read back and verified.
+- **NFR-01.29** Keep backups for 7 days. Expiry never removes the newest backups and runs only after a successful backup.
+- **NFR-01.30** Restoring creates a new database and never overwrites an existing one. Putting it into service is a separate, explicit step that keeps the previous database.
+- **NFR-01.31** Rehearse a restore automatically every day and verify the result against what was backed up.
 
-Acceptance includes startup from a clean environment following the documentation, database migrations, cloud deployment, rolling restarts, and recovery from dependency outages. Verify that records and deadlines remain unchanged after persistent volumes are remounted, and that a temporary database outage produces no false successes. A single PostgreSQL instance is an accepted availability limitation for this release. Persistent volumes are not backups; this release does not promise data recovery from disk corruption, accidental deletion, or a region-wide outage.
+Acceptance includes startup from a clean environment following the documentation, database migrations, cloud deployment, rolling restarts, and recovery from dependency outages. Verify that records and deadlines remain unchanged after persistent volumes are remounted, and that a temporary database outage produces no false successes. A single PostgreSQL instance is an accepted availability limitation for this release. Persistent volumes are not backups: recovery from disk corruption, accidental deletion, or loss of the cluster uses the backups of NFR-01.27 to NFR-01.31, is started by an operator, and may lose the bookings made since the last backup.
 
 **NFR-02: Observability and scaling.**
 
@@ -294,7 +300,7 @@ Acceptance includes startup from a clean environment following the documentation
 - **NFR-02.2** At minimum, expose request volume, latency, error rate, booking and confirmation outcomes, expiration-processing backlog, age of the oldest overdue task, waitlist promotion latency, capacity violations, database connections, Redis memory, WebSocket connections, and replica counts.
 - **NFR-02.3** Logs include a request or correlation identifier, session, and operation outcome, while avoiding passwords, complete tokens, and unnecessary personal information.
 - **NFR-02.4** Alert immediately on capacity violations.
-- **NFR-02.5** Also alert when the oldest overdue expiration task remains more than 30 seconds overdue for 1 minute, or when unexpected 5xx responses exceed 5% in a 5-minute window.
+- **NFR-02.5** Also alert when the oldest overdue expiration task remains more than 30 seconds overdue for 1 minute, or when unexpected 5xx responses exceed 5% in a 5-minute window. Alert when a backup or restore drill fails, or when none has succeeded for two hours or two days respectively.
 - **NFR-02.6** Verify the alerting path using safe test metrics or fault injection, without deliberately causing production overbooking.
 - **NFR-02.7** Configure HPA for the API and WebSocket gateway.
 - **NFR-02.8** Initial validation may use 1–3 replicas and a 60% CPU target; adjust actual settings to available cloud resources and document them.
@@ -320,7 +326,7 @@ The responsibilities below describe required functions, without assigning indivi
 | Inconsistent understanding of states and interfaces | The frontend may show success after the backend record has expired. Fix states, error codes, deadline semantics, and message contracts before implementation; use shared state examples during integration. | Backend and frontend implementers jointly |
 | Concurrency races, task retries, and multiple replicas | May cause duplicate holds, releases, or promotions. Ensure correctness through transactions, constraints, and idempotent handling, focusing on the last seat and confirmation/expiration races. | Backend implementer; test executor reviews |
 | Successful data commit but lost notification | Users may miss time-limited confirmation. Persist offer state in the database and compensate through reconnection queries and fallback polling. Clearly state that countdowns continue while offline. | Real-time communication and frontend implementers |
-| Single-database failure and connection exhaustion | Application scaling may amplify pressure. Limit connection budgets, monitor backlog and connection counts, and verify restart recovery. Do not claim database high availability. | Backend implementer and deployment maintainer |
+| Single-database failure and connection exhaustion | Application scaling may amplify pressure. Limit connection budgets, monitor backlog and connection counts, and verify restart recovery. Do not claim database high availability. Back up hourly outside the cluster and rehearse restores. | Backend implementer and deployment maintainer |
 | Scope or schedule pressure | First ensure correctness of capacity, waitlisting, and persistence, then complete real-time and scaling evaluation. Optional performance experiments and visual polish may be reduced first. Any removal of committed functionality requires the project lead's confirmation and a scope update. | Project lead |
 
 ## 7. Delivery Checkpoints and Acceptance Approach
@@ -356,6 +362,8 @@ This document adopts one seat per person per session, 5-minute holds, 10-minute 
 | HPA starting point | 1–3 replicas, 60% CPU target | NFR-02 |
 | Overdue-task alert | Oldest task more than 30 seconds overdue for 1 minute | NFR-02 |
 | Error-rate alert | Unexpected 5xx above 5% in a 5-minute window | NFR-02 |
+| Backup interval and retention | Hourly; 7 days and at least the newest 24 | NFR-01 |
+| Restore drill | Daily | NFR-01 |
 
 The API contract, message contract, and authentication scheme are specified in the [technical design](TECHNICAL_DESIGN.md). Redis inventory pre-deduction is not part of this release.
 
