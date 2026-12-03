@@ -44,6 +44,7 @@ runtime.
 
 ```sh
 minikube start
+minikube addons enable metrics-server
 docker build -t ticketbooking-app:dev .
 docker build -f frontend/Dockerfile -t ticketbooking-frontend:dev .
 minikube image load ticketbooking-app:dev ticketbooking-frontend:dev
@@ -79,11 +80,30 @@ kubectl -n ticketbooking rollout status deployment/websocket --timeout=5m
 kubectl -n ticketbooking rollout status deployment/worker --timeout=5m
 ```
 
-API, WebSocket, and frontend NodePorts are `30080`, `30081`, and `30082`. The
-frontend's nginx proxy uses Docker's DNS address, so on minikube it serves the
-pages but cannot reach the API. Use the Vite proxy described in the root README.
+API, WebSocket, and frontend NodePorts are `30080`, `30081`, and `30082`. To
+use the site, forward the frontend to the origin in `CORS_ALLOWED_ORIGINS`, then
+open `http://localhost:5173`; nginx proxies the API and WebSocket traffic.
+
+```sh
+kubectl -n ticketbooking port-forward svc/frontend 5173:8080
+```
 
 ## DOKS
+
+Create a VPC-native cluster with Kubernetes 1.33 or later, which the managed
+Gateway needs. The subnets are DigitalOcean's documented examples; they must not
+overlap your other networks and cannot be changed later. Choose region, size,
+and count for your budget. Pod requests add up to about 2 CPUs.
+
+```sh
+doctl kubernetes cluster create ticketbooking --region tor1 --version "$K8S_VERSION" \
+  --node-pool "name=default;size=s-2vcpu-4gb;count=3" \
+  --cluster-subnet "192.168.0.0/16" --service-subnet "172.16.0.0/19"
+```
+
+Install the [metrics server](https://marketplace.digitalocean.com/apps/kubernetes-metrics-server)
+from the DigitalOcean Marketplace; without it the autoscalers have no CPU data.
+Wait until `kubectl top nodes` reports values.
 
 Before applying:
 
@@ -93,6 +113,8 @@ Before applying:
    approved certificate controller to create it.
 4. Confirm that the cluster provides the `cilium` GatewayClass and
    `do-block-storage` StorageClass.
+5. If you changed `--cluster-subnet`, set `TRUSTED_PROXY_CIDRS` in the DOKS
+   overlay to the same range.
 
 Apply PostgreSQL and Redis, wait, and then run the same migration sequence
 using the immutable registry image:
@@ -144,6 +166,19 @@ kubectl -n ticketbooking get gateway,httproute,hpa,pdb,networkpolicy
 kubectl -n ticketbooking port-forward service/prometheus 9090:9090
 kubectl -n ticketbooking port-forward service/grafana 3000:3000
 ```
+
+Login limits count attempts per client address. Sign in from two different
+networks and confirm that both public prefixes appear below. A single private
+prefix means `TRUSTED_PROXY_CIDRS` does not cover the Gateway, so everyone shares
+one limit of 10 logins per minute; set it to the range shown.
+
+```sh
+kubectl -n ticketbooking exec postgres-0 -- sh -c 'psql -U "$POSTGRES_USER" \
+  -d "$POSTGRES_DB" -c "SELECT DISTINCT last_ip_prefix FROM auth_sessions"'
+```
+
+On DOKS, `kubectl -n ticketbooking get hpa` should show a CPU percentage rather
+than `<unknown>`.
 
 Prometheus should show all five jobs as up: `api`, `websocket`, `worker`,
 `postgres`, and `redis`.

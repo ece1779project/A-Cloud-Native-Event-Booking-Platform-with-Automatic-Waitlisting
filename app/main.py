@@ -43,7 +43,7 @@ def create_app() -> FastAPI:
     app.state.rate_limiter = RateLimiter()
     app.add_middleware(HttpObservabilityMiddleware)
     register_exception_handlers(app)
-    app.include_router(health.router)
+    app.include_router(health.create_router(redis_required=False))
     app.include_router(metrics.router)
     app.include_router(v1_router)
     return app

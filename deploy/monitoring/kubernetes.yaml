@@ -120,6 +120,9 @@ spec:
       labels:
         app.kubernetes.io/name: prometheus
     spec:
+      # Prometheus runs as "nobody"; a block-storage volume is owned by root.
+      securityContext:
+        fsGroup: 65534
       containers:
         - name: prometheus
           image: prom/prometheus:v3.5.0
