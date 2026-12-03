@@ -2,6 +2,8 @@
 
 ECE1779 Final Report, Team 19
 
+This is a website for booking seats at events with limited space. A booking holds a seat for a short time until the user confirms it. When an event is full, users can join a waitlist, and the system automatically offers each released seat to the next person in line.
+
 ## Team Information
 
 | Name | Student number | Preferred email |
@@ -22,11 +24,7 @@ We wanted to solve both halves of the problem: booking under heavy competition, 
 
 ## Objectives
 
-Our first goal was correctness. A session must never be overbooked, and a released seat must always go to the person who has waited longest. This has to hold with several API replicas running, with retried requests, and after a crash.
-
-Our second goal was to run the system properly in the cloud, with persistent storage, scaling, monitoring, and backups we know how to restore. Users should also see changes as they happen, without refreshing the page.
-
-Payment is simulated. Real payment, seat maps, and email notifications are out of scope.
+Our main goal was correctness: a session must never be overbooked, and a released seat must always go to the person who has waited longest, even with several API replicas, retried requests, or a crash. We also wanted to run the system properly in the cloud, with persistent storage, scaling, monitoring, and tested backups, and to show changes without refreshing the page. Payment is simulated; real payment, seat maps, and email notifications are out of scope.
 
 ## Technical Stack
 
@@ -50,7 +48,11 @@ The worker checks PostgreSQL every second for expired holds and free seats. We f
 
 ## Features
 
-Attendees browse events and book a seat, which is held for 5 minutes until they confirm it. If a session is full, they can join its waitlist. When a seat is released, the first person in line receives an offer that lasts 10 minutes. If they decline or run out of time, the offer moves to the next person. Organizers create events, set capacity, and view registrations. Administrators manage accounts and can manage any event. Every status change is recorded.
+An event can have several sessions, such as a morning and an afternoon workshop. Each session has its own seats and its own waitlist.
+
+Attendees browse events and book a seat, which is held for 5 minutes until they confirm it. If a session is full, they can join its waitlist. When a seat is released, the first person in line receives an offer that lasts 10 minutes. If they decline or run out of time, the offer moves to the next person. At any time, a registration is held, waitlisted, offered, confirmed, cancelled, or expired.
+
+Organizers create events, set capacity, and view registrations. Administrators manage accounts and can manage any event.
 
 Several details keep bookings correct. Each booking request carries a unique ID, so a repeated click or a retry after a lost connection does not book twice. A database constraint also stops one person from having two active registrations for a session. If someone confirms just as their hold expires, only one of the two can succeed. A seat released by a cancellation, a decline, or an expired hold goes to the next person in the same database transaction, so a new visitor cannot take it first.
 
@@ -59,17 +61,19 @@ The required technologies are used as follows.
 | Requirement | Implementation |
 | --- | --- |
 | Docker and Compose | One command starts the whole system ([compose.yaml](compose.yaml)) |
-| PostgreSQL | Schema, constraints, and triggers managed by [Alembic migrations](migrations) |
+| PostgreSQL | Tables, constraints, and triggers managed by [Alembic migrations](migrations) |
 | Persistent storage | Docker volumes locally, PersistentVolumeClaims on Kubernetes |
 | Kubernetes | Deployments, StatefulSets, Services, health probes ([deploy/kubernetes](deploy/kubernetes)) |
 | DigitalOcean | [DOKS configuration](deploy/kubernetes/overlays/doks) with volumes, HTTPS, and scaling |
-| Monitoring | Prometheus metrics, a Grafana dashboard, and alerts for overbooking, stalled workers, a high server error rate, and failed or missing backups ([deploy/monitoring](deploy/monitoring)) |
+| Monitoring | Prometheus metrics, a Grafana dashboard, and alerts ([deploy/monitoring](deploy/monitoring)) |
+
+PostgreSQL stores accounts and login sessions, events and their sessions, registrations with every status change, saved results of past requests so that retries are safe, and a record of management actions. The alerts cover overbooking, stalled workers, a high server error rate, and failed or missing backups.
 
 We implemented four advanced features.
 
-**Real-time updates.** After a change is saved, Redis Pub/Sub and WebSockets tell open pages to reload the affected data. The page always reads the actual state from the API, so a lost message cannot leave it permanently wrong.
+**Real-time updates.** After a change is saved, Redis Pub/Sub and WebSockets tell open pages to reload the affected data. The page always reads the actual state from the API. If the connection drops, the browser reconnects by itself and, until then, reloads the event list, seat counts, and My registrations every 10 seconds. A connected page also refreshes every 60 seconds in case a message was lost.
 
-**Security.** Passwords are hashed with Argon2id. Access tokens are short-lived, and the server checks roles and ownership on every protected request. Logins and bookings are rate limited. In the cloud, traffic uses HTTPS, credentials are stored in Kubernetes Secrets, and network policies protect the databases.
+**Security.** Passwords are hashed with Argon2id. Access tokens last 15 minutes, and the refresh token is kept in a cookie that page scripts cannot read. The server checks roles and ownership on every protected request. Logins and bookings are rate limited. In the cloud, traffic uses HTTPS, credentials are stored in Kubernetes Secrets, and network policies protect the databases.
 
 **Auto-scaling and availability.** The API and WebSocket gateway scale from 2 to 3 replicas based on CPU. We stop at 3 because every replica opens up to 10 database connections. At full scale the API, gateway, and worker use at most 70 of PostgreSQL's default 100, which leaves room for rolling updates and maintenance. Health probes and rolling updates keep the service available when a pod is replaced.
 
@@ -105,7 +109,7 @@ The search box and the **Registration open** filter on the home page help find e
 
 ![An offer arriving live](doc/images/live-offer.png)
 
-To join a queue yourself, open any full session and select **Join waitlist**. **My registrations** lists all your bookings and puts those waiting for your response first.
+To join a queue yourself, open **Cloud Career Panel 2027** as Attendee A and select **Join waitlist** on the Resume Clinic, which is full. **My registrations** lists all your bookings and puts those waiting for your response first.
 
 ### Manage events
 
@@ -274,7 +278,7 @@ Our deployment target is DigitalOcean Kubernetes. The [deployment runbook](deplo
 
 ## AI Assistance & Verification (Summary)
 
-1. We used AI to explore the architecture, configure and debug Docker and Kubernetes, write demo data scripts and tests, and draft documentation. Its suggestions did not always fit our project. For database backup, it first recommended CloudNativePG with three database nodes and automatic failover. This was a valid design, but it cost about $55 more per month, replaced our planned StatefulSet, and was too complex for the time left. After discussing it, we chose hourly `pg_dump` backups to DigitalOcean Spaces for about $5 more per month, accepting manual recovery and up to about one hour of lost data. We checked this choice by damaging data locally, restoring a backup, and comparing checksums. We checked other AI-assisted work with automated tests, Prometheus metrics, and manual testing on Docker Compose and minikube. Details are in [ai-session.md](ai-session.md).
+We used AI to explore the architecture, configure and debug Docker and Kubernetes, write demo data scripts and tests, and draft documentation. Its suggestions did not always fit our project. For database backup, it first recommended CloudNativePG with three database nodes and automatic failover. This was a valid design, but it cost about $55 more per month, replaced our planned StatefulSet, and was too complex for the time left. After discussing it, we chose hourly `pg_dump` backups to DigitalOcean Spaces for about $5 more per month, accepting manual recovery and up to about one hour of lost data. We checked this choice by damaging data locally, restoring a backup, and comparing checksums. We checked other AI-assisted work with automated tests, Prometheus metrics, and manual testing on Docker Compose and minikube. Details are in [ai-session.md](ai-session.md).
 
 ## Individual Contributions
 
