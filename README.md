@@ -40,6 +40,8 @@ Payment is simulated. Real payment, seat maps, and email notifications are out o
 | Cloud storage | DigitalOcean Volumes for data, Spaces for backups |
 | Monitoring | Prometheus, Grafana, DigitalOcean metrics |
 
+We chose Kubernetes over Docker Swarm because the project relies on StatefulSets and PersistentVolumeClaims for the databases and on the Horizontal Pod Autoscaler for registration peaks.
+
 The backend runs as three processes: an API, a WebSocket gateway, and a background worker. They share one image and the same booking code.
 
 PostgreSQL makes every seat decision. Each booking locks its session row, so two requests cannot take the same seat. We considered counting seats in Redis for speed, but then two systems would have to agree on the truth. Redis only handles rate limits and notifications, and bookings continue to work without it.
@@ -48,7 +50,9 @@ The worker checks PostgreSQL every second for expired holds and free seats. We f
 
 ## Features
 
-Attendees browse events and book a seat, which is held for 5 minutes until they confirm it. If a session is full, they can join its waitlist. When a seat is released, the first person in line receives an offer that lasts 10 minutes. If they decline or run out of time, the offer moves to the next person. Organizers create events, set capacity, and view registrations. Administrators manage accounts and can manage any event. Booking commands are safe to retry, and every status change is recorded.
+Attendees browse events and book a seat, which is held for 5 minutes until they confirm it. If a session is full, they can join its waitlist. When a seat is released, the first person in line receives an offer that lasts 10 minutes. If they decline or run out of time, the offer moves to the next person. Organizers create events, set capacity, and view registrations. Administrators manage accounts and can manage any event. Every status change is recorded.
+
+Several details keep bookings correct. Each booking request carries a unique ID, so a repeated click or a retry after a lost connection does not book twice. A database constraint also stops one person from having two active registrations for a session. If someone confirms just as their hold expires, only one of the two can succeed. A seat released by a cancellation, a decline, or an expired hold goes to the next person in the same database transaction, so a new visitor cannot take it first.
 
 The required technologies are used as follows.
 
@@ -59,7 +63,7 @@ The required technologies are used as follows.
 | Persistent storage | Docker volumes locally, PersistentVolumeClaims on Kubernetes |
 | Kubernetes | Deployments, StatefulSets, Services, health probes ([deploy/kubernetes](deploy/kubernetes)) |
 | DigitalOcean | [DOKS configuration](deploy/kubernetes/overlays/doks) with volumes, HTTPS, and scaling |
-| Monitoring | Prometheus metrics, a Grafana dashboard, and alerts ([deploy/monitoring](deploy/monitoring)) |
+| Monitoring | Prometheus metrics, a Grafana dashboard, and alerts for overbooking, stalled workers, a high server error rate, and failed or missing backups ([deploy/monitoring](deploy/monitoring)) |
 
 We implemented four advanced features.
 
@@ -67,13 +71,13 @@ We implemented four advanced features.
 
 **Security.** Passwords are hashed with Argon2id. Access tokens are short-lived, and the server checks roles and ownership on every protected request. Logins and bookings are rate limited. In the cloud, traffic uses HTTPS, credentials are stored in Kubernetes Secrets, and network policies protect the databases.
 
-**Auto-scaling and availability.** The API and WebSocket gateway scale from 2 to 3 replicas based on CPU. Health probes and rolling updates keep the service available when a pod is replaced.
+**Auto-scaling and availability.** The API and WebSocket gateway scale from 2 to 3 replicas based on CPU. We stop at 3 because every replica opens up to 10 database connections. At full scale the API, gateway, and worker use at most 70 of PostgreSQL's default 100, which leaves room for rolling updates and maintenance. Health probes and rolling updates keep the service available when a pod is replaced.
 
 **Backup and recovery.** PostgreSQL is backed up to DigitalOcean Spaces every hour. A daily job restores the latest backup into a temporary database and checks it. Recovery is started by an operator and can lose up to about one hour of data.
 
 ## User Guide
 
-Open the live URL, or `http://localhost:5173` when running locally. Anyone can browse events. To register, sign in with one of the demo accounts. Their passwords were sent to the TA and are not in this repository.
+Open the live URL, or `http://localhost:5173` when running locally. Anyone can browse events. To register, sign in with one of the demo accounts. The passwords for the live site were sent to the TA. For a local run, use the ones in your own `.env.seed`.
 
 | Email | Role |
 | --- | --- |
@@ -121,6 +125,8 @@ Sign in as the administrator and open **Accounts** to change a role or disable a
 
 **Credentials sent to TA.** They are for signing in to the deployed site. For a local run, the steps below generate separate passwords in `.env` and `.env.seed`.
 
+The backend is in `app/`, the website in `frontend/`, database migrations in `migrations/`, deployment and monitoring files in `deploy/`, tests in `tests/`, and design documents in `doc/`.
+
 ### Environment setup
 
 Install Docker with Compose, [uv](https://docs.astral.sh/uv/), and, for the frontend tests, Node.js 24.
@@ -131,7 +137,7 @@ cd A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting
 uv sync
 ```
 
-Create `.env` with a random database password and a key pair for signing tokens. This replaces any existing `.env`.
+Create `.env` with a random database password and your own JWT key pair. You do not need any keys from us. This replaces any existing `.env`. The other settings have working defaults and are listed in [.env.example](.env.example).
 
 ```sh
 uv run python - <<'PY'
@@ -274,7 +280,7 @@ Our deployment target is DigitalOcean Kubernetes. The [deployment runbook](deplo
 
 **Jiawei** (`yinjw00`) worked on booking and the API: the database models, migrations, and triggers ([PR 3](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/3)), the OpenAPI contract ([PR 6](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/6)), authentication, accounts, and rate limiting ([PR 9](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/9)), event management and booking commands ([PR 10](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/10)), and safe retries for management commands ([PR 13](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/13), [PR 14](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/14)).
 
-**Jianye Zhou** (`Anthony2336`) worked on the waitlist, workers, and backup and recovery: the PRD, the Compose setup([PR 4](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/4)), database improvements ([PR 5](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/5)), waitlist promotion, expiration, and the background worker ([PR 8](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/8)), the decline and leave commands with concurrency and acceptance tests ([PR 12](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/12)), demo data, Redis outage handling and deployment fixes ([PR 16](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/16)), and automated backups with restore checks ([PR 17](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/17)).
+**Jianye Zhou** (`Anthony2336`) worked on the waitlist, workers, and backup and recovery: the PRD, the Compose setup ([PR 4](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/4)), database improvements ([PR 5](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/5)), waitlist promotion, expiration, and the background worker ([PR 8](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/8)), the decline and leave commands with concurrency and acceptance tests ([PR 12](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/12)), demo data, Redis outage handling and deployment fixes ([PR 16](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/16)), and automated backups with restore checks ([PR 17](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/17)).
 
 **Yifeng He** (`jasonhaha25`) worked on real-time updates and the cloud: the technical design ([PR 1](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/1)), the real-time protocol ([PR 7](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/7)), the WebSocket gateway, frontend, Kubernetes manifests, monitoring, and load scenarios ([PR 11](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/11)), and the final code cleanup ([PR 15](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/15)).
 
