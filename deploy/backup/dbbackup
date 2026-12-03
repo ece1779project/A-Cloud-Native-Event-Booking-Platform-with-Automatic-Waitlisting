@@ -1,0 +1,345 @@
+#!/usr/bin/env bash
+# PostgreSQL backup to S3-compatible storage, and recovery from it.
+# Design: doc/TECHNICAL_DESIGN.md Section 13.6. Operation: deploy/README.md.
+set -Eeuo pipefail
+shopt -s inherit_errexit
+
+LIB=$(dirname "$(readlink -f "$0")")
+DRILL_PREFIX=dbbackup_drill_
+# Server defaults differ between hosts; the checksums need one text form.
+export PGTZ=UTC PGDATESTYLE=ISO,YMD PGAPPNAME=dbbackup PGCONNECT_TIMEOUT=10
+
+usage() {
+    cat <<'EOF'
+Usage: dbbackup COMMAND
+
+  backup                    dump the database, upload it, remove expired backups
+  list                      list complete backups, oldest first
+  show NAME|latest          print a backup's manifest
+  restore NAME|latest DB    restore into a new database DB, then verify it
+  drill                     restore the latest backup into a temporary database,
+                            verify it, drop it
+  promote DB --yes          rename the live database aside and DB into its place
+  schedule                  back up now and every BACKUP_INTERVAL_SECONDS
+  serve-s3                  local development only: serve /data as S3 on port 9000
+
+restore never touches an existing database. promote is the only command that
+replaces the live one, and it keeps the old one under a new name.
+EOF
+}
+
+log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
+die() { log "ERROR: $*"; exit 1; }
+need() {
+    local name
+    for name in "$@"; do [[ -n ${!name:-} ]] || die "$name is not set"; done
+}
+
+# ---- Configuration ----
+
+setup_database() { need PGHOST PGUSER PGPASSWORD PGDATABASE; }
+
+setup_storage() {
+    need BACKUP_S3_ENDPOINT BACKUP_S3_BUCKET \
+        BACKUP_S3_ACCESS_KEY_ID BACKUP_S3_SECRET_ACCESS_KEY
+    PREFIX=${BACKUP_PREFIX:-postgres}
+    [[ $PREFIX =~ ^[A-Za-z0-9._-]+$ ]] || die "BACKUP_PREFIX must be one path segment"
+    RETENTION_DAYS=${BACKUP_RETENTION_DAYS:-7}
+    KEEP_MIN=${BACKUP_KEEP_MIN:-24}
+    [[ $RETENTION_DAYS =~ ^[1-9][0-9]*$ ]] || die "BACKUP_RETENTION_DAYS must be at least 1"
+    [[ $KEEP_MIN =~ ^[1-9][0-9]*$ ]] || die "BACKUP_KEEP_MIN must be at least 1"
+    # Credentials go through the environment, never through arguments or logs.
+    export RCLONE_CONFIG=/dev/null
+    export RCLONE_CONFIG_STORE_TYPE=s3
+    export RCLONE_CONFIG_STORE_PROVIDER=${BACKUP_S3_PROVIDER:-DigitalOcean}
+    export RCLONE_CONFIG_STORE_ENDPOINT=$BACKUP_S3_ENDPOINT
+    export RCLONE_CONFIG_STORE_ACCESS_KEY_ID=$BACKUP_S3_ACCESS_KEY_ID
+    export RCLONE_CONFIG_STORE_SECRET_ACCESS_KEY=$BACKUP_S3_SECRET_ACCESS_KEY
+    export RCLONE_CONFIG_STORE_ACL=private
+    export RCLONE_CONFIG_STORE_NO_CHECK_BUCKET=true
+    export RCLONE_CONTIMEOUT=10s RCLONE_TIMEOUT=60s RCLONE_RETRIES=3
+    REMOTE=store:$BACKUP_S3_BUCKET/$PREFIX
+}
+
+setup_work() { WORK=$(mktemp -d "${BACKUP_WORK_DIR:-/work}/run.XXXXXX"); }
+
+# ---- Cleanup and metrics ----
+
+WORK='' DROP_DB='' OPERATION='' STARTED=0 SIZE=''
+
+finish() {
+    local status=$1
+    trap - EXIT
+    set +e
+    if [[ -n $DROP_DB ]]; then
+        psql -Xq -d postgres -c "DROP DATABASE IF EXISTS \"$DROP_DB\" WITH (FORCE)" >&2
+    fi
+    [[ -n $WORK ]] && rm -rf "$WORK"
+    if [[ -n $OPERATION ]]; then
+        push_metrics "$status"
+        if ((status == 0)); then log "$OPERATION succeeded"; else log "$OPERATION FAILED"; fi
+    fi
+    exit "$status"
+}
+trap 'finish $?' EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
+# A failed push never fails a good backup; the staleness alert reports it.
+# A failed run pushes no success time, so the gateway keeps the previous one.
+push_metrics() {
+    [[ -n ${BACKUP_PUSHGATEWAY_URL:-} ]] || return 0
+    local ok=$(($1 == 0)) now
+    now=$(date +%s)
+    {
+        printf 'database_backup_last_run_success %s\n' "$ok"
+        printf 'database_backup_last_run_timestamp_seconds %s\n' "$now"
+        printf 'database_backup_last_duration_seconds %s\n' "$((now - STARTED))"
+        if ((ok)); then
+            printf 'database_backup_last_success_timestamp_seconds %s\n' "$now"
+            [[ -n $SIZE ]] && printf 'database_backup_size_bytes %s\n' "$SIZE"
+        fi
+    } | curl -fsS --max-time 10 --data-binary @- \
+        "$BACKUP_PUSHGATEWAY_URL/metrics/job/database-backup/operation/$OPERATION" \
+        >/dev/null || log "WARNING: could not push metrics"
+}
+
+track() { OPERATION=$1 STARTED=$(date +%s); }
+
+# ---- Storage ----
+
+valid_name() { [[ $1 =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$ ]]; }
+
+list_files() { rclone lsf --files-only "$REMOTE"; }
+
+# The manifest is uploaded last, so a backup is complete when it exists.
+complete_names() {
+    local files
+    files=$(list_files) || die "cannot list backups"
+    { grep -E '^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}\.manifest\.json$' <<<"$files" || true; } |
+        sed 's/\.manifest\.json$//' | sort
+}
+
+resolve() {
+    local name=$1
+    if [[ $name == latest ]]; then
+        name=$(complete_names | tail -n 1)
+        [[ -n $name ]] || die "no complete backup found"
+    fi
+    valid_name "$name" || die "invalid backup name: $name"
+    printf '%s\n' "$name"
+}
+
+# Runs only after a successful upload. Only files named by this script are ever
+# deleted, and the newest KEEP_MIN complete backups stay however old they are.
+prune() {
+    local files cutoff keep name stamp deleted=0
+    files=$(list_files) || return 1
+    cutoff=$(date -u -d "-$RETENTION_DAYS days" +%Y%m%dT%H%M%SZ)
+    keep=$(sed -n 's/\.manifest\.json$//p' <<<"$files" | sort | tail -n "$KEEP_MIN")
+    while read -r name; do
+        valid_name "$name" || continue
+        stamp=${name%-*}
+        [[ $stamp < $cutoff ]] || continue
+        grep -qxF -- "$name" <<<"$keep" && continue
+        # Manifest first: an interrupted deletion never leaves a listed backup
+        # without its dump.
+        if grep -qxF -- "$name.manifest.json" <<<"$files"; then
+            rclone deletefile "$REMOTE/$name.manifest.json" || return 1
+        fi
+        if grep -qxF -- "$name.dump" <<<"$files"; then
+            rclone deletefile "$REMOTE/$name.dump" || return 1
+        fi
+        deleted=$((deleted + 1))
+    done < <(sed -nE 's/\.(dump|manifest\.json)$//p' <<<"$files" | sort -u)
+    log "removed $deleted expired backups"
+}
+
+# ---- Database ----
+
+query() { psql -XqAt -v ON_ERROR_STOP=1 -d "$1" -c "$2"; }
+
+valid_database() {
+    [[ $1 =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || die "invalid database name: $1"
+}
+
+database_exists() {
+    [[ $(query postgres "SELECT 1 FROM pg_database WHERE datname = '$1'") == 1 ]]
+}
+
+cmd_backup() {
+    setup_database
+    track backup
+    setup_storage
+    setup_work
+    local name snapshot facts sha remote_sha in out
+    name=$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')
+
+    # One session holds a snapshot open, so the facts and the dump describe the
+    # same instant while bookings continue.
+    coproc SESSION { exec psql -XqAt -v ON_ERROR_STOP=1; }
+    exec {in}>&"${SESSION[1]}" {out}<&"${SESSION[0]}"
+    echo 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SELECT pg_export_snapshot();' >&"$in"
+    read -r -t 60 snapshot <&"$out" || die "cannot open a snapshot"
+    # An empty or unmigrated database must not become the latest backup.
+    cat "$LIB/facts.sql" >&"$in"
+    read -r -t 300 facts <&"$out" || die "cannot read the schema; is it migrated?"
+    log "dumping $PGDATABASE as $name"
+    pg_dump --format=custom --no-owner --no-acl --snapshot="$snapshot" \
+        --lock-wait-timeout=60000 --file="$WORK/dump"
+    echo 'COMMIT;' >&"$in"
+    exec {in}>&- {out}<&-
+
+    pg_restore --list "$WORK/dump" >/dev/null || die "the dump is unreadable"
+    SIZE=$(stat -c %s "$WORK/dump")
+    sha=$(sha256sum <"$WORK/dump" | cut -d' ' -f1)
+    jq -cn --arg name "$name" --arg db "$PGDATABASE" --arg sha "$sha" \
+        --argjson size "$SIZE" --argjson facts "$facts" \
+        --arg version "$(pg_dump --version)" \
+        '{name: $name, database: $db, pg_dump: $version, size: $size, sha256: $sha, facts: $facts}' \
+        >"$WORK/manifest"
+
+    rclone copyto "$WORK/dump" "$REMOTE/$name.dump"
+    remote_sha=$(rclone cat "$REMOTE/$name.dump" | sha256sum | cut -d' ' -f1)
+    [[ $remote_sha == "$sha" ]] || die "the uploaded dump differs from the local one"
+    rclone copyto "$WORK/manifest" "$REMOTE/$name.manifest.json"
+    log "uploaded $name ($SIZE bytes)"
+    prune || log "WARNING: could not remove expired backups"
+    printf '%s\n' "$name"
+}
+
+# restore_into NAME DB: on failure the new database is dropped.
+restore_into() {
+    local name=$1 db=$2 sha
+    log "downloading $name"
+    rclone copyto "$REMOTE/$name.manifest.json" "$WORK/manifest"
+    rclone copyto "$REMOTE/$name.dump" "$WORK/dump"
+    sha=$(sha256sum <"$WORK/dump" | cut -d' ' -f1)
+    [[ $sha == "$(jq -r .sha256 "$WORK/manifest")" ]] || die "checksum mismatch for $name"
+    SIZE=$(stat -c %s "$WORK/dump")
+
+    createdb --template=template0 "$db" # fails if it exists
+    DROP_DB=$db
+    log "restoring into $db"
+    pg_restore --exit-on-error --single-transaction --no-owner --no-acl \
+        --dbname="$db" "$WORK/dump"
+}
+
+verify() {
+    local db=$1 expected actual
+    expected=$(jq -S .facts "$WORK/manifest")
+    actual=$(PGDATABASE=$db psql -XqAt -v ON_ERROR_STOP=1 -f "$LIB/facts.sql" | jq -S .)
+    if [[ $actual != "$expected" ]]; then
+        diff <(echo "$expected") <(echo "$actual") >&2 || true
+        die "$db differs from the backup"
+    fi
+    [[ $(jq .capacity_violations <<<"$actual") == 0 ]] ||
+        die "$db matches the backup but contains capacity violations"
+    log "verified $db: $(jq -r '"revision \(.alembic_revision), \([.tables[].rows] | add) rows in \(.tables | length) tables, \(.constraints) constraints, \(.triggers) triggers, 0 capacity violations"' <<<"$actual")"
+}
+
+cmd_restore() {
+    (($# == 2)) || die "usage: dbbackup restore NAME|latest DB"
+    setup_database
+    setup_storage
+    setup_work
+    local name db=$2
+    valid_database "$db"
+    [[ $db != "$PGDATABASE" ]] || die "refusing to restore over the live database"
+    database_exists "$db" && die "database $db already exists"
+    name=$(resolve "$1")
+    restore_into "$name" "$db"
+    # Keep a restored copy that fails verification, so that it can be examined.
+    DROP_DB=''
+    verify "$db"
+    log "restored $name into $db"
+}
+
+cmd_drill() {
+    setup_database
+    track drill
+    setup_storage
+    setup_work
+    local name db old
+    # Leftovers of a killed drill. DROP fails on one that is still in use.
+    for old in $(query postgres \
+        "SELECT datname FROM pg_database WHERE starts_with(datname, '$DRILL_PREFIX')"); do
+        dropdb "$old" || true
+    done
+    name=$(resolve latest)
+    db=$DRILL_PREFIX$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+    restore_into "$name" "$db"
+    verify "$db"
+}
+
+cmd_promote() {
+    [[ $# == 2 && $2 == --yes ]] || die "usage: dbbackup promote DB --yes"
+    setup_database
+    local source=$1 old sessions
+    valid_database "$source"
+    valid_database "$PGDATABASE"
+    [[ $source != "$PGDATABASE" ]] || die "$source is already the live database"
+    database_exists "$source" || die "database $source does not exist"
+    [[ -n $(query "$source" 'SELECT version_num FROM alembic_version') ]] ||
+        die "$source is not an application database"
+    old=${PGDATABASE:0:40}_replaced_$(date -u +%Y%m%d%H%M%S)
+    sessions=$(query postgres "SELECT count(*) FROM pg_stat_activity
+        WHERE datname IN ('$PGDATABASE', '$source') AND backend_type = 'client backend'")
+    ((sessions == 0)) ||
+        die "$sessions sessions are still connected; stop the API, gateway, worker and exporter"
+    # A backup may predate a logout or a disabled account: sign everyone out.
+    query "$source" "UPDATE auth_sessions
+        SET revoked_at = clock_timestamp(), revoke_reason = 'LOGOUT'
+        WHERE revoked_at IS NULL"
+    psql -Xq -v ON_ERROR_STOP=1 --single-transaction -d postgres \
+        -c "ALTER DATABASE \"$PGDATABASE\" RENAME TO \"$old\"" \
+        -c "ALTER DATABASE \"$source\" RENAME TO \"$PGDATABASE\""
+    log "$source is now $PGDATABASE; the previous database is $old"
+}
+
+cmd_list() {
+    setup_storage
+    complete_names
+}
+
+cmd_show() {
+    (($# == 1)) || die "usage: dbbackup show NAME|latest"
+    setup_storage
+    local name
+    name=$(resolve "$1")
+    rclone cat "$REMOTE/$name.manifest.json" | jq .
+}
+
+cmd_schedule() {
+    local interval=${BACKUP_INTERVAL_SECONDS:-3600}
+    [[ $interval =~ ^[1-9][0-9]*$ ]] || die "BACKUP_INTERVAL_SECONDS must be at least 1"
+    while true; do
+        "$0" backup || true
+        sleep "$interval" &
+        wait $!
+    done
+}
+
+cmd_serve_s3() {
+    need BACKUP_S3_BUCKET BACKUP_S3_ACCESS_KEY_ID BACKUP_S3_SECRET_ACCESS_KEY
+    mkdir -p "/data/$BACKUP_S3_BUCKET"
+    export RCLONE_CONFIG=/dev/null
+    export RCLONE_AUTH_KEY="\"$BACKUP_S3_ACCESS_KEY_ID,$BACKUP_S3_SECRET_ACCESS_KEY\""
+    exec rclone serve s3 --addr :9000 --vfs-cache-mode off --dir-cache-time 0 /data
+}
+
+command=${1:-}
+(($# == 0)) || shift
+case $command in
+    backup | list | drill | schedule)
+        (($# == 0)) || die "$command takes no arguments"
+        "cmd_$command"
+        ;;
+    show | restore | promote) "cmd_$command" "$@" ;;
+    serve-s3) cmd_serve_s3 ;;
+    help | -h | --help) usage ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac

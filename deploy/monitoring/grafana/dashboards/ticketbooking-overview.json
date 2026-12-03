@@ -173,6 +173,107 @@
       ],
       "title": "WebSocket message rate",
       "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "thresholds"},
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 3900},
+              {"color": "red", "value": 7800}
+            ]
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {"h": 5, "w": 6, "x": 0, "y": 21},
+      "id": 11,
+      "options": {"colorMode": "background", "graphMode": "none"},
+      "targets": [
+        {"expr": "time() - max(database_backup_last_success_timestamp_seconds{operation=\"backup\"})", "refId": "A"}
+      ],
+      "title": "Last backup age",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "thresholds"},
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 90000},
+              {"color": "red", "value": 176400}
+            ]
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {"h": 5, "w": 6, "x": 6, "y": 21},
+      "id": 12,
+      "options": {"colorMode": "background", "graphMode": "none"},
+      "targets": [
+        {"expr": "time() - max(database_backup_last_success_timestamp_seconds{operation=\"drill\"})", "refId": "A"}
+      ],
+      "title": "Last verified restore age",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "thresholds"},
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "blue", "value": null}
+            ]
+          },
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "gridPos": {"h": 5, "w": 6, "x": 12, "y": 21},
+      "id": 13,
+      "options": {"colorMode": "background", "graphMode": "none"},
+      "targets": [
+        {"expr": "max(database_backup_size_bytes{operation=\"backup\"})", "refId": "A"}
+      ],
+      "title": "Last backup size",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "thresholds"},
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "red", "value": null},
+              {"color": "green", "value": 1}
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {"h": 5, "w": 6, "x": 18, "y": 21},
+      "id": 14,
+      "options": {"colorMode": "background", "graphMode": "none"},
+      "targets": [
+        {"expr": "min by (operation) (database_backup_last_run_success)", "refId": "A"}
+      ],
+      "title": "Backup and drill results",
+      "type": "stat"
     }
   ],
   "refresh": "15s",

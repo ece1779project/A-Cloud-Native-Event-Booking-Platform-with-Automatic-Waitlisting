@@ -1,0 +1,191 @@
+# Hourly backup and daily restore drill. Keys come from the ticketbooking-backup
+# Secret; overlays set the storage endpoint in backup-config.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backup-config
+data:
+  PGHOST: postgres
+  BACKUP_S3_PROVIDER: DigitalOcean
+  BACKUP_S3_ENDPOINT: ""
+  BACKUP_S3_BUCKET: ticketbooking-backups
+  BACKUP_PREFIX: postgres
+  BACKUP_RETENTION_DAYS: "7"
+  BACKUP_KEEP_MIN: "24"
+  BACKUP_PUSHGATEWAY_URL: http://pushgateway:9091
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: database-backup
+spec:
+  schedule: "0 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: database-backup
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            fsGroup: 999
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: dbbackup
+              image: ticketbooking-backup:latest
+              imagePullPolicy: IfNotPresent
+              args: [backup]
+              envFrom:
+                - configMapRef:
+                    name: backup-config
+              env:
+                - name: PGDATABASE
+                  valueFrom:
+                    secretKeyRef:
+                      name: ticketbooking-secrets
+                      key: postgres-database
+                - name: PGUSER
+                  valueFrom:
+                    secretKeyRef:
+                      name: ticketbooking-secrets
+                      key: postgres-user
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: ticketbooking-secrets
+                      key: postgres-password
+                - name: BACKUP_S3_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: ticketbooking-backup
+                      key: access-key-id
+                - name: BACKUP_S3_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: ticketbooking-backup
+                      key: secret-access-key
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: work
+              emptyDir:
+                sizeLimit: 2Gi
+            - name: tmp
+              emptyDir:
+                sizeLimit: 64Mi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: database-restore-drill
+spec:
+  schedule: "30 8 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: database-backup
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            fsGroup: 999
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: dbbackup
+              image: ticketbooking-backup:latest
+              imagePullPolicy: IfNotPresent
+              args: [drill]
+              envFrom:
+                - configMapRef:
+                    name: backup-config
+              env:
+                - name: PGDATABASE
+                  valueFrom:
+                    secretKeyRef:
+                      name: ticketbooking-secrets
+                      key: postgres-database
+                - name: PGUSER
+                  valueFrom:
+                    secretKeyRef:
+                      name: ticketbooking-secrets
+                      key: postgres-user
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: ticketbooking-secrets
+                      key: postgres-password
+                - name: BACKUP_S3_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: ticketbooking-backup
+                      key: access-key-id
+                - name: BACKUP_S3_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: ticketbooking-backup
+                      key: secret-access-key
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: work
+              emptyDir:
+                sizeLimit: 2Gi
+            - name: tmp
+              emptyDir:
+                sizeLimit: 64Mi

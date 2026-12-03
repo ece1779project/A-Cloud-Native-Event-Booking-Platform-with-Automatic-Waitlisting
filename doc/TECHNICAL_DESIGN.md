@@ -29,11 +29,12 @@ PostgreSQL is the authority for seats, queue order, and deadlines. Redis applies
 - Keep booking writes correct and available when Redis is unavailable.
 - Recover authoritative UI state after lost or out-of-order notifications.
 - Scale stateless API and WebSocket processes without moving correctness out of PostgreSQL.
+- Recover committed data after storage loss or accidental deletion from verified backups outside the cluster.
 - Produce evidence for the PRD's concurrency, latency, recovery, and scaling acceptance targets.
 
 ### 3.2 Non-goals
 
-The first release does not implement real payments, refunds, seat selection, ticket types, group bookings, transfers, check-in, scheduling conflict detection, priority queues, email or SMS delivery, multi-region recovery, automatic PostgreSQL failover, or inventory pre-deduction in Redis.
+The first release does not implement real payments, refunds, seat selection, ticket types, group bookings, transfers, check-in, scheduling conflict detection, priority queues, email or SMS delivery, multi-region recovery, point-in-time recovery, automatic PostgreSQL failover, or inventory pre-deduction in Redis.
 
 ### 3.3 Resolved technical decisions
 
@@ -1077,7 +1078,18 @@ Each scan loop sets `worker_last_scan_timestamp_seconds` when a pass finishes wi
 - Migrations are not rerun automatically by each API replica.
 - Committed records and deadlines must remain unchanged.
 
-Persistent volumes are not backups. Storage corruption, accidental deletion, region failure, and automatic database failover are accepted limitations.
+**Storage loss or damaged data**
+
+- The operator restores a backup into a new database and promotes it (Section 13.6).
+- Commits after that backup are lost, including idempotency receipts, sign-outs, and account changes. Promotion signs everyone out.
+- Overdue holds and offers in the restored data expire in the first worker scans.
+- Session versions may be lower than those an open page has seen, so open pages must be reloaded.
+
+**Backup failure**
+
+- The Job retries, then fails. Booking is unaffected, earlier backups stay, and alerts report it (Section 14).
+
+Persistent volumes are not backups. Automatic database failover is an accepted limitation.
 
 ## 13. Deployment design
 
@@ -1095,6 +1107,9 @@ The complete target Compose stack contains:
 - `grafana`
 - `postgres-exporter`
 - `redis-exporter`
+- `backup`, which backs up at start and every `BACKUP_INTERVAL_SECONDS`
+- `object-store`, an S3 server that stands in for DigitalOcean Spaces
+- `pushgateway`
 
 The migration command runs explicitly before application startup. Compose health checks distinguish liveness from dependency readiness. `.env.example` lists every variable in Section 13.5 without real credentials. Compose passes a local `.env` to the API and the worker, so demo values such as a short `OFFER_VALIDITY_SECONDS` reach both processes that create offers; the `DATABASE_URL` that Compose assembles still takes precedence.
 
@@ -1102,14 +1117,15 @@ The migration command runs explicitly before application startup. Compose health
 
 Kubernetes resources are organized as a reusable base plus minikube and DOKS overlays.
 
-- Deployments: frontend, API, WebSocket gateway, workers, Prometheus, and Grafana.
+- Deployments: frontend, API, WebSocket gateway, workers, Prometheus, Grafana, and Pushgateway; on minikube also the local object store.
+- CronJobs: hourly database backup and daily restore drill.
 - StatefulSets and PVCs: PostgreSQL and Redis, as required by the PRD.
 - ClusterIP Services: every internal component.
 - Gateway and HTTPRoutes: `/`, `/api/v1`, and `/ws/v1`.
 - One migration Job per schema release. The deployment script or CI stage waits for Job completion, verifies `alembic current` equals the expected head, and only then applies dependent Deployments.
 - ConfigMaps for non-secret configuration and Secrets for database credentials, token keys, and administrator bootstrap values.
 - PodDisruptionBudgets for API and WebSocket replicas where cluster size permits.
-- NetworkPolicies restrict PostgreSQL and Redis to required application and monitoring Pods.
+- NetworkPolicies restrict PostgreSQL and Redis to required application, backup, and monitoring Pods, and the Pushgateway to backup Pods and Prometheus.
 - PostgreSQL and Redis exporters run with least-privilege credentials and internal-only scrape endpoints.
 
 The DOKS cluster is VPC-native, uses Kubernetes 1.33 or later, and uses the managed `cilium` GatewayClass. PostgreSQL and Redis are never exposed publicly. HTTPS and WSS terminate at the managed gateway using the configured DNS name and certificate.
@@ -1154,9 +1170,13 @@ sum(replica_count * process_count * (pool_size + max_overflow))
 
 An initial small pool is preferred over one large pool per replica. HPA maximums cannot be raised without recalculating this budget. Actual values depend on the approved DOKS and PostgreSQL resources and must be recorded in the deployment overlay and experiment report.
 
+With the shipped limits, (3 API + 3 gateway + 1 worker) × 10 = 70. A simultaneous rolling update of the API and the gateway adds one Pod each, for 90. A backup uses two connections, a drill or restore up to two, and the exporter one or two. This stays under PostgreSQL's default of 100, of which three are reserved for superusers, but leaves no room for another replica. Avoid rolling the worker together with both.
+
+The planned cluster has one node. Replicas and autoscaling act within it, so its size must cover the sum of requests at maximum replicas, one surge Pod per rolling Deployment, and a backup Pod. `deploy/README.md` records the figures.
+
 ### 13.5 Configuration
 
-All processes read configuration from environment variables through `app/core/config.py`, which validates every value at startup and refuses to start on a missing or malformed one. `.env.example` lists exactly the variables below. Secrets come from a local `.env` file or a Kubernetes Secret and never from source control or a ConfigMap.
+All processes read configuration from environment variables through `app/core/config.py`, which validates every value at startup and refuses to start on a missing or malformed one. `.env.example` lists the variables below; the backup variables are read by the backup container, not by `config.py`. Secrets come from a local `.env` file or a Kubernetes Secret and never from source control or a ConfigMap.
 
 | Variable | Default | Used by | Meaning |
 | --- | --- | --- | --- |
@@ -1181,6 +1201,20 @@ All processes read configuration from environment variables through `app/core/co
 | `WORKER_METRICS_PORT` | `9100` | Workers | Port of the worker HTTP server for `/health/live`, `/health/ready`, and `/metrics` (Section 13.3). Not the API port. |
 | `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` | None; password is secret | Bootstrap command | First administrator account. The application processes do not read them. |
 
+The backup container reads these. On Kubernetes they come from the `backup-config` ConfigMap and the `ticketbooking-backup` and `ticketbooking-secrets` Secrets.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PGHOST`, `PGDATABASE`, `PGUSER`, `PGPASSWORD` | None; the password is secret | Live database. |
+| `BACKUP_S3_PROVIDER` | `DigitalOcean` | rclone S3 provider; `Rclone` for the local object store. |
+| `BACKUP_S3_ENDPOINT`, `BACKUP_S3_BUCKET` | None | Storage location. |
+| `BACKUP_S3_ACCESS_KEY_ID`, `BACKUP_S3_SECRET_ACCESS_KEY` | None; secret | Storage key limited to the bucket. |
+| `BACKUP_PREFIX` | `postgres` | One path segment; nothing outside it is read or deleted. |
+| `BACKUP_RETENTION_DAYS` | `7` | Age after which a backup may be removed. |
+| `BACKUP_KEEP_MIN` | `24` | Newest complete backups kept regardless of age. |
+| `BACKUP_INTERVAL_SECONDS` | `3600` | Compose only; Kubernetes uses the CronJob schedule. |
+| `BACKUP_PUSHGATEWAY_URL` | Empty: no metrics | Where results are pushed. |
+
 The demo seed alone also reads `SEED_ADMIN_PASSWORD`, `SEED_ORGANIZER_A_PASSWORD`, `SEED_ORGANIZER_B_PASSWORD`, `SEED_ATTENDEE_A_PASSWORD`, and `SEED_ATTENDEE_B_PASSWORD`, from `.env.seed` or a Kubernetes Secret. `.env.seed.example` lists them.
 
 The gateway needs no signing key: it authenticates connections through Redis tickets, which carry the account ID and access-token expiry. It reads PostgreSQL only for the account-state and ownership checks in Section 10.2.
@@ -1188,6 +1222,26 @@ The gateway needs no signing key: it authenticates connections through Redis tic
 Values that this design fixes are code constants and are not configurable: the lock, statement, and idle-transaction timeouts in Section 7.1, the limit of 20 offers per transaction, the 30-second ticket lifetime, the 25-second heartbeat, and the event-list page size of 20. The 10-second polling and 60-second reconciliation intervals are constants in the frontend. Changing any of them is a design change.
 
 As PRD Section 8 requires, the validity and rate-limit settings apply only to records and requests created after a process starts with the new value. They never rewrite a persisted deadline.
+
+### 13.6 Backup and recovery
+
+Targets: lose at most about one hour of commits, keep seven days, recover within 30 minutes after an operator starts. `deploy/backup` is one image (PostgreSQL 18 programs, rclone, and the `dbbackup` script) used by Compose, minikube, and DOKS.
+
+**Backup.** One session exports a `REPEATABLE READ` snapshot. `facts.sql` computes the row count and an order-independent checksum of every table, the Alembic revision, the number of constraints, indexes, and enabled triggers, and the capacity violations; `pg_dump` uses the same snapshot. The dump takes no lock that blocks bookings, only schema changes. It is checked with `pg_restore --list`, uploaded, and read back to compare SHA-256. The manifest with the facts is uploaded last, so an object set without a manifest is incomplete and is never listed or restored. A database without `alembic_version` is refused, so an empty replacement volume cannot become the latest backup.
+
+**Retention.** It runs after a successful upload, deletes only names the script creates under its prefix, deletes the manifest before the dump, and keeps the newest `BACKUP_KEEP_MIN` complete backups. A failure is logged and does not fail the backup.
+
+**Restore.** The dump's SHA-256 is compared with the manifest. The target database must not exist; it is created from `template0` and loaded in one transaction. A failed load drops it. Then `facts.sql` runs on it and must equal the manifest, with zero capacity violations. A copy that loads but fails this comparison is kept for examination.
+
+**Drill.** Once a day the latest backup is restored into a temporary database on the same server, verified, and dropped. This proves that the backup is usable, at the cost of temporary disk space equal to the database.
+
+**Promotion.** With no client connected, the live database is renamed aside and the restored one takes its name in one transaction, so no Secret or Deployment changes. Refresh sessions in the restored copy are revoked first, because the backup may predate a logout or a disabled account. Promoting the old name rolls back.
+
+**Scheduling.** CronJobs with `Forbid`, retries, and a deadline. Pods run as a non-root user with a read-only root filesystem, no capabilities, and no service-account token. Credentials reach rclone through the environment and are never logged.
+
+**Considered.** Continuous WAL archiving would reduce the loss to seconds and allow point-in-time recovery, but needs a custom PostgreSQL image and base backups. DigitalOcean volume snapshots are not verified and cannot be restored outside the provider. A second PostgreSQL instance protects against a server failure but replicates a mistaken deletion, and has little value on one node. Logical dumps fit a database of this size.
+
+**Not covered.** Redis (it holds no booking facts), monitoring data, Kubernetes Secrets, and TLS certificates. The storage key can delete backups, and dumps rely on the provider's encryption at rest.
 
 ## 14. Observability
 
@@ -1214,6 +1268,7 @@ Minimum application metrics:
 - `websocket_connections`
 - `websocket_messages_total`
 - `websocket_reconnects_total`
+- `database_backup_last_run_success`, `database_backup_last_run_timestamp_seconds`, `database_backup_last_success_timestamp_seconds`, `database_backup_last_duration_seconds`, and `database_backup_size_bytes`, pushed by backup Jobs with label `operation` (`backup` or `drill`)
 
 Labels use bounded values such as service, operation, outcome, and error code. Account, participation, event, session, request, and correlation IDs belong in logs, not metric labels.
 
@@ -1229,6 +1284,7 @@ Grafana dashboards cover:
 - Redis availability, memory, and operation errors.
 - WebSocket connections, publication failures, and reconnects.
 - Kubernetes replicas, CPU, memory, restarts, and HPA behavior.
+- Age, size, and result of the last backup and restore drill.
 
 Required alerts:
 
@@ -1236,6 +1292,9 @@ Required alerts:
 - Oldest overdue item above 30 seconds for 1 minute.
 - A Ready worker whose `worker_last_scan_timestamp_seconds` series is missing, or older than 30 seconds, for 1 minute. The Pod is up and PostgreSQL is reachable, but that scan loop has stopped. A PostgreSQL outage is the readiness failure, not this alert.
 - Unexpected `5xx` ratio above 5% for 5 minutes.
+- A failed backup or restore drill; no successful backup for 2 hours 10 minutes; no successful drill for 49 hours; no backup ever reported for 2 hours.
+
+A failed run pushes no success time, so the staleness alerts keep counting from the last good run. A failed push does not fail a backup. Alerts are visible in Prometheus; no Alertmanager delivers them.
 
 Alert delivery is tested with safe synthetic metrics or fault injection, never by deliberately overbooking.
 
@@ -1248,6 +1307,7 @@ Testing focuses on the risks that define the project:
 - Unit and API tests cover state rules, validation, permissions, stable errors, and idempotent retries.
 - PostgreSQL integration tests use independent connections to verify capacity, FIFO ordering, confirmation/expiration races, and competing workers.
 - Frontend and WebSocket tests cover reconnects, missing or out-of-order messages, polling fallback, and stale-version rejection.
+- Backup tests run the real image against disposable PostgreSQL and S3 containers: snapshot consistency under writes, corrupt and truncated dumps, failed uploads, retention, drills, promotion, and rollback. They run when `BACKUP_TEST_IMAGE` is set (`tests/backup`).
 - Deployment tests verify migrations, persistent restarts, Redis/PostgreSQL outages, and Kubernetes rollouts.
 - Load tests measure correctness, latency, worker backlog, database connections, and HPA behavior under the PRD's acceptance workload.
 
@@ -1277,8 +1337,8 @@ Detailed scenarios and target values remain defined in PRD Section 2 and the acc
 
 ## 17. Accepted limitations
 
-- One PostgreSQL instance is a single point of failure.
-- PVCs provide persistence, not backup or disaster recovery.
+- One PostgreSQL instance on one node is a single point of failure; recovery from its loss is manual.
+- PVCs provide persistence, not backup. Backups are hourly, so up to about one hour of commits can be lost.
 - Redis Pub/Sub can lose notifications; clients reconcile through REST.
 - An offer or hold cannot confirm at or after registration close.
 - Seats released after registration close remain empty.
