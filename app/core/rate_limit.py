@@ -10,6 +10,7 @@ across a boundary; the limit protects capacity and is not a correctness rule.
 Design: TECHNICAL_DESIGN.md Sections 9.5 and 10.5.
 """
 
+import asyncio
 import logging
 import math
 import time
@@ -24,6 +25,8 @@ log = logging.getLogger(__name__)
 
 WINDOW_SECONDS = 60
 KEY_TTL_SECONDS = 120
+# A hung Redis must not hold up a booking; the fallback takes over after this.
+REDIS_TIMEOUT_SECONDS = 1
 
 
 class RateLimiter:
@@ -60,7 +63,10 @@ class RateLimiter:
             self._set_degraded(True)
             return None
         try:
-            async with redis.pipeline(transaction=True) as pipe:
+            async with (
+                asyncio.timeout(REDIS_TIMEOUT_SECONDS),
+                redis.pipeline(transaction=True) as pipe,
+            ):
                 pipe.incr(key)
                 pipe.expire(key, KEY_TTL_SECONDS, nx=True)
                 count, _ = await pipe.execute()

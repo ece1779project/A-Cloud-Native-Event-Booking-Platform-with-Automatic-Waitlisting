@@ -373,16 +373,17 @@ Results on 2 December 2026, on an Apple M4 Pro with local Docker:
 
 | Check | Result |
 | --- | --- |
-| Backend suite | **Passed**: 359 tests; Ruff clean |
+| Backend suite | **Passed**: 366 tests; Ruff clean |
 | Frontend suite | **Passed**: 7 tests |
 | Capacity 20, 100 clients, 1,000 commands, 10 rounds | **Passed**: 0 capacity violations, 0 duplicate active registrations, 0 queue jumps |
 | Promotion latency, n = 120 each, target P95 ≤ 5 s | **Passed**: P95 1.04 s after expiry, 0.004 s after cancellation |
 | Four live demos in two browsers, Compose and minikube | **Passed**: offers appeared within 0.15 s |
 | Containers recreated; PostgreSQL Pod deleted on minikube | **Passed**: all registrations, deadlines, and queue numbers identical |
-| Booking with Redis stopped (Compose) | **Passed**: booked once; the retry replayed the same result |
+| Booking with Redis stopped (Compose), and with Redis scaled to 0 (minikube) | **Passed**: booked; on Compose the retry replayed the same result; on minikube API Pods stayed ready |
+| API autoscaling on minikube, 24 client threads | **Passed**: 2 to 3 replicas at 205% of requested CPU |
 | Alert firing after the worker stops | **Passed**: about 70 s |
 | Live-update latency over 100 changes (target P95 ≤ 2 s) | **Not yet executed** |
-| DOKS deployment, public TLS, HPA scale-out, five-minute load test | **Not yet executed** (**TODO** after deployment) |
+| DOKS deployment, public TLS, cloud autoscaling, five-minute load test | **Not yet executed** (**TODO** after deployment) |
 
 ### 8. Local Kubernetes (minikube)
 
@@ -394,13 +395,15 @@ kubectl -n ticketbooking delete pod postgres-0
 kubectl -n ticketbooking wait --for=condition=ready pod/postgres-0 --timeout=2m
 ```
 
-Every Pod should be ready and every claim `Bound`, before and after the deletion. To use the interface, forward the two backends, each in its own terminal, and run the Vite development server, which proxies to them:
+Every Pod should be ready and every claim `Bound`, before and after the deletion. To use the interface, forward the frontend and open `http://localhost:5173`; nginx proxies the API and WebSocket traffic.
 
 ```sh
-kubectl -n ticketbooking port-forward svc/api 8000:8000
-kubectl -n ticketbooking port-forward svc/websocket 8001:8000
-cd frontend && npm ci && npm run dev    # http://localhost:5173
+kubectl -n ticketbooking port-forward svc/frontend 5173:8080
 ```
+
+**Redis outage.** Run `kubectl -n ticketbooking scale statefulset redis --replicas=0`. API and worker Pods stay ready and bookings succeed; gateway Pods become unready until Redis is scaled back to 1.
+
+**Autoscaling.** Run `kubectl -n ticketbooking apply -f deploy/kubernetes/overlays/doks/scaling.yaml`, generate load, and watch `kubectl -n ticketbooking get hpa -w`. The runbook enables the metrics-server addon this needs.
 
 ### Repository layout
 
@@ -419,7 +422,7 @@ cd frontend && npm ci && npm run dev    # http://localhost:5173
 
 The target is a VPC-native DOKS cluster running Kubernetes 1.33 or later with the managed `cilium` GatewayClass. The exact commands are in the [runbook](deploy/README.md):
 
-1. Create the cluster and a container registry, install metrics-server (required by the autoscalers), and push both images.
+1. Create the cluster with `--cluster-subnet 192.168.0.0/16`, which the overlay trusts as the Gateway's address range. Create a registry, install metrics-server for the autoscalers, and push both images.
 2. Replace the placeholder host name and image names in [`overlays/doks`](deploy/kubernetes/overlays/doks).
 3. Create the application Secret, the `ticketbooking-tls` certificate, and the `ticketbooking-seed` Secret from `.env.seed`.
 4. Start PostgreSQL and Redis, wait for their volumes to bind, and run the migration Job.
@@ -438,7 +441,7 @@ Ownership follows the proposal, and the links lead to the merged work. All membe
 
 **Jiawei** (`yinjw00`) — booking and API. Database layer, models, Alembic migrations, and guard triggers ([PR 3](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/3)); the OpenAPI contract and transaction rules ([PR 6](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/6)); authentication, refresh-token rotation, account administration, and rate limiting ([PR 9](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/9)); event and session management, booking, waitlist join, confirmation, and cancellation ([PR 10](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/10)); code style and idempotent management commands ([PR 13](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/13), [PR 14](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/14)).
 
-**Jianye Zhou** (`Anthony2336`) — waitlist and workers. PRD, database design, and first architecture diagram; uv and Compose setup; project skeleton ([PR 4](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/4)) and database improvements ([PR 5](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/5)); FIFO promotion, expiration, registration closure, the four worker scans, and their metrics ([PR 8](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/8)); decline and leave, release-race tests, the promotion-latency report, and the acceptance rounds ([PR 12](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/12)); demo seed scripts and this report.
+**Jianye Zhou** (`Anthony2336`) — waitlist and workers. PRD, database design, and first architecture diagram; uv and Compose setup; project skeleton ([PR 4](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/4)) and database improvements ([PR 5](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/5)); FIFO promotion, expiration, registration closure, the four worker scans, and their metrics ([PR 8](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/8)); decline and leave, release-race tests, the promotion-latency report, and the acceptance rounds ([PR 12](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/12)); demo seed scripts.
 
 **Yifeng He** (`jasonhaha25`) — real-time and cloud. Technical design ([PR 1](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/1)) and real-time protocol ([PR 7](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/7)); WebSocket gateway, tickets, and publisher, the React frontend, Kubernetes manifests, monitoring and alerts, logging and metrics, load scenarios, and the deployment runbook ([PR 11](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/11)); final cleanup ([PR 15](https://github.com/ece1779project/A-Cloud-Native-Event-Booking-Platform-with-Automatic-Waitlisting/pull/15)).
 
@@ -458,9 +461,8 @@ Ownership follows the proposal, and the links lead to the merged work. All membe
 
 - A single PostgreSQL instance is a point of failure, and volumes are not backups.
 - A seat released after registration closes stays empty until the session starts. This follows from using one deadline, and we accepted it.
-- The API readiness probe also checks Redis. Booking works without Redis, but on Kubernetes a Redis outage would still take API Pods out of the Service. Readiness should depend on PostgreSQL alone.
-- On minikube, the frontend container cannot proxy to the API because its nginx configuration uses Docker's DNS address; we use the Vite proxy there. On DOKS the Gateway routes API traffic and does not use that proxy.
-- Login limits use the source IP. Behind a proxy, `TRUSTED_PROXY_CIDRS` must be set, or all users share one limit.
+- While Redis is down, live updates stop and the gateway reports not ready. Bookings continue, but a Redis that hangs instead of refusing connections delays each one by about 4 seconds.
+- Login limits use the source IP. If `TRUSTED_PROXY_CIDRS` does not cover the Gateway, all users share one limit; the [runbook](deploy/README.md) has the check.
 - Redis Pub/Sub may drop a message; the client reconciles within 60 seconds.
 
 With more time we would add automated database backups, a CI/CD pipeline, email notification of offers, and a sign-up page.

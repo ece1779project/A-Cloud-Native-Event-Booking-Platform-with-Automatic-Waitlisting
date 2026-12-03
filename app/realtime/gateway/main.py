@@ -59,7 +59,8 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     gateway = FastAPI(title="Event Booking WebSocket Gateway", lifespan=lifespan)
-    gateway.include_router(health.router)
+    # Without Redis the gateway can neither admit nor notify a client.
+    gateway.include_router(health.create_router(redis_required=True))
 
     @gateway.get("/metrics", include_in_schema=False)
     async def metrics() -> Response:

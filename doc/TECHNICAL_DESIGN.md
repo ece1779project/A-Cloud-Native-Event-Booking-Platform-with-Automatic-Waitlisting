@@ -1136,7 +1136,7 @@ Worker Pod probes use that port:
 
 Prometheus scrapes each worker Pod at `WORKER_METRICS_PORT` and path `/metrics`. A worker that has stopped scanning stays Ready as long as the process and PostgreSQL are up. The gauge and alert in Section 14 report that condition. Liveness and readiness do not.
 
-Readiness fails when PostgreSQL is unavailable for the API or for workers. Redis loss marks degraded status in metrics but does not remove API or worker Pods from service, because core writes and scans remain valid. The WebSocket gateway may fail readiness if it cannot consume Redis.
+Readiness fails when PostgreSQL is unavailable for the API or for workers. Redis loss does not remove API or worker Pods from service, because core writes and scans remain valid: the API answers `200` with status `degraded` and counts the failure in `redis_operation_failures_total`. The WebSocket gateway fails readiness while Redis is unavailable, because it can neither consume a ticket nor receive a message. The rate limiter waits at most one second for Redis before it uses the in-process fallback.
 
 Worker Deployments use the probe table above. API and WebSocket Deployments probe the same paths on their own HTTP port: liveness hits `/health/live`, and readiness and startup hit `/health/ready`. All Deployments use rolling updates, bounded termination grace periods, and resource requests and limits. API and WebSocket Deployments start with 1–3 replicas and a 60% CPU HPA target, then are adjusted from measured behavior.
 

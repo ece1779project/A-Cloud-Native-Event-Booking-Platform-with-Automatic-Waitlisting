@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
@@ -56,4 +58,21 @@ async def test_redis_error_falls_back_to_local():
     await limiter.check(_BrokenRedis(), key, 1)
     with pytest.raises(AppError):
         await limiter.check(_BrokenRedis(), key, 1)
+    assert limiter.degraded
+
+
+class _HungPipe(_BrokenPipe):
+    async def __aenter__(self):
+        await asyncio.sleep(60)
+
+
+class _HungRedis:
+    def pipeline(self, transaction=True):
+        return _HungPipe()
+
+
+async def test_hung_redis_falls_back_to_local(monkeypatch):
+    monkeypatch.setattr("app.core.rate_limit.REDIS_TIMEOUT_SECONDS", 0.01)
+    limiter = RateLimiter(Clock(0.0))
+    await limiter.check(_HungRedis(), key, 1)
     assert limiter.degraded

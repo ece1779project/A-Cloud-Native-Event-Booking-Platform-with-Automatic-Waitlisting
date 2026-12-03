@@ -36,6 +36,12 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+          # nginx resolves names itself, without the Pod's DNS search list.
+          env:
+            - name: API_UPSTREAM
+              value: api.ticketbooking.svc.cluster.local:8000
+            - name: WEBSOCKET_UPSTREAM
+              value: websocket.ticketbooking.svc.cluster.local:8000
           readinessProbe:
             httpGet:
               path: /
