@@ -2,7 +2,7 @@
 
 ECE1779 Final Report, Team 19
 
-This is a website for booking seats at events with limited space. A booking holds a seat for a short time until the user confirms it. When an event is full, users can join a waitlist, and the system automatically offers each released seat to the next person in line.
+[Team Information](#team-information) · [Video Demo](#video-demo) · [Motivation](#motivation) · [Objectives](#objectives) · [Technical Stack](#technical-stack) · [Features](#features) · [User Guide](#user-guide) · [Development Guide](#development-guide) · [Deployment Information](#deployment-information) · [AI Assistance](#ai-assistance--verification-summary) · [Individual Contributions](#individual-contributions) · [Lessons Learned](#lessons-learned-and-concluding-remarks)
 
 ## Team Information
 
@@ -24,7 +24,7 @@ We wanted to solve both halves of the problem: booking under heavy competition, 
 
 ## Objectives
 
-Our main goal was correctness: a session must never be overbooked, and a released seat must always go to the person who has waited longest, even with several API replicas, retried requests, or a crash. We also wanted to run the system properly in the cloud, with persistent storage, scaling, monitoring, and tested backups, and to show changes without refreshing the page. Payment is simulated; real payment, seat maps, and email notifications are out of scope.
+We set out to build a website for booking limited seats, where users hold a seat before confirming it and join a waitlist when a session is full. Our main goal was correctness: a session must never be overbooked, and a released seat must always go to the person who has waited longest, even with several API replicas, retried requests, or a crash. We also wanted to run the system properly in the cloud, with persistent storage, scaling, monitoring, and tested backups, and to show changes without refreshing the page. Payment is simulated; real payment, seat maps, and email notifications are out of scope.
 
 ## Technical Stack
 
