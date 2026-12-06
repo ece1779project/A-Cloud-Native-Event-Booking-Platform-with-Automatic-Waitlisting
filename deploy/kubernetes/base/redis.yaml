@@ -25,6 +25,8 @@ spec:
       labels:
         app.kubernetes.io/name: redis
     spec:
+      securityContext:
+        fsGroup: 999
       containers:
         - name: redis
           image: redis:8

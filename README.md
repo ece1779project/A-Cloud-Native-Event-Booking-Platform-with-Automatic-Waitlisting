@@ -259,7 +259,7 @@ docker compose run --rm seed all --reset --yes
 | API under load on minikube | Scaled from 2 to 3 replicas |
 | Damaged data restored from backup | Recovered, with matching checksums |
 
-The load test ran with the client and server on one Apple M4 Pro, so it does not predict cloud latency. The cloud deployment, its HTTPS and scaling, a cloud load test, and backup to Spaces have **not yet been tested** (**TODO** after deployment).
+The load test ran with the client and server on one Apple M4 Pro, so it does not predict cloud latency. The live site is deployed on DigitalOcean Kubernetes with HTTPS. A backup to Spaces succeeded, and the autoscalers report CPU. A cloud load test has not been run.
 
 ### Run on Kubernetes
 
@@ -272,7 +272,7 @@ kubectl -n ticketbooking port-forward svc/frontend 5173:8080
 
 ## Deployment Information
 
-**Live URL: TODO**
+**Live URL: https://209.38.12.247.sslip.io**
 
 Our deployment target is DigitalOcean Kubernetes. The [deployment runbook](deploy/README.md) has the full steps.
 

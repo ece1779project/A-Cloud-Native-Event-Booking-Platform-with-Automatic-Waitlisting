@@ -1,5 +1,7 @@
 .env
+.env.doks
 .env.seed
+.secrets/
 .venv/
 __pycache__/
 .pytest_cache/
