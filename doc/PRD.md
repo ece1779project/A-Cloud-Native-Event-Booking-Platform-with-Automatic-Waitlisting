@@ -318,7 +318,7 @@ Acceptance requires reproducible load-test scripts, dashboards, evidence of trig
 
 ## 6. Dependencies, Risks, and Mitigation
 
-The responsibilities below describe required functions, without assigning individuals or adopting the proposal's original team assignments. The project team determines actual owners during execution. External resources have not yet been verified.
+The responsibilities below describe required functions, without assigning individuals or adopting the proposal's original team assignments. The project team determines actual owners during execution.
 
 | Dependency or Risk | Delivery Impact and Response | Follow-up Role |
 | --- | --- | --- |
@@ -331,16 +331,7 @@ The responsibilities below describe required functions, without assigning indivi
 
 ## 7. Delivery Checkpoints and Acceptance Approach
 
-These checkpoints follow dependency order without assigning people, durations, or fixed dates. The team schedules actual work according to current progress.
-
-| Checkpoint | Deliverables and Passing Conditions |
-| --- | --- |
-| Business rules and environment ready | State and interface contracts agreed; Compose starts successfully; a minimal cloud service connects to a persistent database, with data retained after a database Pod restart. |
-| Complete core workflow | Normal and exceptional scenarios for FR-01–FR-08 and FR-10 pass. Reproducible tests cover concurrent holds, confirmation/expiration races, and FIFO promotion. |
-| Demonstrable cloud release | FR-09, FR-11, and NFR-01 pass. Through the public hostname, verify that an HTTPS booking request reaches FastAPI and that the browser receives a private waitlist update over WSS. Demonstrate oversubscribed registration, cancellation, promotion, confirmation, and reconnection recovery. |
-| Final quality acceptance | NFR-02, NFR-03, and Section 2 metrics are verified. Deliver deployment instructions, test results, failure and scaling experiments, known limitations, and a demonstration procedure. |
-
-The acceptance scenarios following each FR define the minimum scope of its tests. Implementers submit evidence, the team's test executor reviews it, and the project lead confirms scope and user workflows. Existing team members may hold multiple roles. Prefer automated integration tests for backend rules, browser-based integration checks for real-time interactions, and deployment and failure experiments for cloud capabilities. The final report must distinguish “Passed,” “Failed,” and “Not yet executed”; untested behavior cannot be counted as passed.
+Work followed four checkpoints in dependency order: agree on states and contracts and run Compose with a persistent database; pass FR-01 to FR-08 and FR-10 with reproducible concurrency tests; release to the cloud and pass FR-09, FR-11, and NFR-01 over HTTPS and WSS; then verify NFR-02, NFR-03, and the Section 2 metrics. The acceptance scenarios under each FR define the minimum test scope. The final report distinguishes “Passed,” “Failed,” and “Not yet executed”; untested behavior is not counted as passed.
 
 For the demonstration, use a session with capacity 2: two attendees obtain holds, and a third and fourth join the waitlist. The first confirms, the second cancels the hold, and the third receives an offer and confirms. Then cancel a confirmed booking; the fourth receives an offer but does not confirm in time, and the system automatically reclaims the seat. Show waitlist positions, capacity statistics, and real-time updates throughout, and verify after a worker restart that original deadlines remain valid. Shorter validity periods may be configured to shorten the demonstration, provided the report documents that configuration and separately verifies the production defaults of 5 and 10 minutes.
 
@@ -359,7 +350,7 @@ This document adopts one seat per person per session, 5-minute holds, 10-minute 
 | Polling while disconnected | Every 10 seconds | FR-09 |
 | Reconciliation while connected | Every 60 seconds | FR-09 |
 | Worker scan interval | Every second | Database design, Section 5 |
-| HPA starting point | 1–3 replicas, 60% CPU target | NFR-02 |
+| HPA | 2–3 replicas, 60% CPU target | NFR-02 |
 | Overdue-task alert | Oldest task more than 30 seconds overdue for 1 minute | NFR-02 |
 | Error-rate alert | Unexpected 5xx above 5% in a 5-minute window | NFR-02 |
 | Backup interval and retention | Hourly; 7 days and at least the newest 24 | NFR-01 |

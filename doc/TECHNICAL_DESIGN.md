@@ -153,120 +153,24 @@ The API, workers, and WebSocket gateway share one Python package and image. Diff
 
 ```text
 .
-├── app/                              # One package, one image, three process types
-│   ├── main.py                       # API process: FastAPI factory and lifecycle
-│   ├── api/                          # HTTP transport only
-│   │   ├── dependencies.py           # Authentication, DB, request context, rate limits
-│   │   ├── exception_handlers.py     # Error envelope (Section 8.1)
-│   │   ├── middleware.py             # Request ID, access log, HTTP metrics
-│   │   ├── health.py                 # Health and metrics endpoints (Section 13.3)
-│   │   └── v1/                       # One module per route group in Section 8
-│   │       ├── router.py             # The only place a route module is registered
-│   │       ├── accounts.py
-│   │       ├── auth.py
-│   │       ├── events.py
-│   │       ├── sessions.py
-│   │       ├── participations.py
-│   │       ├── admin.py
-│   │       └── realtime.py           # Ticket issuance only
-│   ├── core/                         # Infrastructure with no business knowledge
-│   │   ├── config.py                 # Settings (Section 13.5)
-│   │   ├── constants.py              # Values fixed by this design
-│   │   ├── errors.py                 # Exceptions and stable error codes
-│   │   ├── logging.py
-│   │   ├── metrics.py
-│   │   ├── security.py               # Password hashing, token signing, digests
-│   │   ├── redis_client.py
-│   │   ├── redis_keys.py             # Every Redis name (Section 10.5)
-│   │   └── rate_limit.py             # Redis limiter and in-process fallback
-│   ├── domain/                       # Pure rules: no I/O, no imports from app
-│   │   ├── enums.py                  # Roles, statuses, states, reason and result codes
-│   │   ├── transitions.py            # Participation state machine
-│   │   └── timing.py                 # Registration window and deadline rules
-│   ├── db/
-│   │   ├── base.py                   # DeclarativeBase and naming convention
-│   │   ├── engine.py                 # Engine, session factory, timeouts, database clock
-│   │   ├── locks.py                  # The only business-write lock entry point
-│   │   └── participation_store.py    # Participation reads and low-level writes
-│   ├── models/                       # One module per table
-│   │   ├── account.py
-│   │   ├── auth_session.py
-│   │   ├── event.py
-│   │   ├── event_session.py
-│   │   ├── participation.py
-│   │   ├── participation_change.py
-│   │   ├── request_result.py
-│   │   └── management_action.py
-│   ├── schemas/                      # Pydantic contracts (Sections 8.6 and 10.1)
-│   │   ├── common.py                 # Envelopes, meta, pagination cursor
-│   │   ├── accounts.py
-│   │   ├── auth.py
-│   │   ├── events.py
-│   │   ├── sessions.py
-│   │   ├── participations.py
-│   │   └── realtime.py               # WebSocket messages (Section 10.1) and SessionChange (Section 10.3)
-│   ├── services/                     # Transactional command and query services
-│   │   ├── accounts.py
-│   │   ├── auth.py
-│   │   ├── events.py
-│   │   ├── sessions.py               # Includes capacity change and roster
-│   │   ├── booking.py                # Direct booking and waitlist join
-│   │   ├── participations.py         # Confirm, cancel, decline, leave, queries
-│   │   ├── promotion.py              # Promote steps, shared with workers
-│   │   ├── expiration.py             # Expiry and registration closure
-│   │   ├── idempotency.py            # Command receipts
-│   │   └── audit.py                  # Management-action writer
-│   ├── realtime/
-│   │   ├── publisher.py              # Post-commit publication (API and workers)
-│   │   ├── tickets.py                # Issue (API) and consume (gateway)
-│   │   └── gateway/                  # WebSocket gateway process
-│   │       ├── main.py               # Gateway entry point
-│   │       ├── connection.py         # Upgrade, heartbeat, revalidation, close codes
-│   │       ├── subscriptions.py      # Channel parsing, authorization, limits
-│   │       └── fanout.py             # Redis pattern subscription and routing
-│   ├── workers/                      # Background worker process
-│   │   ├── __main__.py               # Worker entry point
-│   │   ├── runner.py                 # Scan loop: interval, batch, backoff, shutdown
-│   │   ├── expiry.py                 # Scan 1 in Section 11
-│   │   ├── closure.py                # Scan 2
-│   │   ├── promotion.py              # Scan 3
-│   │   └── invariant.py              # Scan 4
-│   └── cli/                          # One-off commands
-│       ├── bootstrap_admin.py
-│       ├── export_openapi.py
-│       ├── seed/                     # Demo accounts and data
-│       └── promotion_report.py       # Promotion latency from history (Section 14)
-├── migrations/                       # Alembic environment and revisions
-├── alembic.ini
-├── frontend/                         # React application
-│   ├── src/
-│   │   ├── api/
-│   │   ├── auth/
-│   │   ├── components/
-│   │   ├── pages/
-│   │   ├── realtime/
-│   │   └── routes/
-│   └── package.json
-├── deploy/
-│   ├── kubernetes/
-│   │   ├── base/
-│   │   └── overlays/
-│   │       ├── minikube/
-│   │       └── doks/
-│   ├── monitoring/                   # Prometheus, Grafana, alert rules
-│   └── scripts/
-├── tests/
-│   ├── conftest.py                   # PostgreSQL fixtures shared by integration and concurrency
-│   ├── factories.py                  # Row builders that bypass business rules
-│   ├── unit/                         # domain, core, schema validation; no database
-│   ├── integration/                  # Services and routes against PostgreSQL and Redis
-│   ├── concurrency/                  # Races over independent connections
-│   ├── contract/                     # OpenAPI, codes, message fixtures, Redis names
-│   │   └── fixtures/
-│   └── load/
+├── app/
+│   ├── main.py            # API process
+│   ├── api/               # HTTP transport only; one module per route group in Section 8
+│   ├── core/              # Settings, errors, security, Redis names, rate limits; no business rules
+│   ├── domain/            # Pure state machine and time rules; no I/O
+│   ├── db/                # Engine, database clock, lock entry point, shared participation queries
+│   ├── models/            # One module per table
+│   ├── schemas/           # Pydantic contracts (Sections 8.6 and 10.1)
+│   ├── services/          # Transactional commands and queries, shared by API and workers
+│   ├── realtime/          # Publisher, tickets, and the gateway process (gateway/main.py)
+│   ├── workers/           # Worker process: one module per scan in Section 11
+│   └── cli/               # Admin bootstrap, demo data, OpenAPI export, promotion report
+├── migrations/            # Alembic revisions
+├── frontend/              # React application
+├── deploy/                # Kubernetes base and overlays, monitoring, scripts
+├── tests/                 # unit, integration, concurrency, contract, load
 ├── compose.yaml
-├── Dockerfile
-└── pyproject.toml
+└── Dockerfile
 ```
 
 ### 5.1 Process entry points
@@ -278,7 +182,7 @@ The API, workers, and WebSocket gateway share one Python package and image. Diff
 | Workers | `python -m app.workers` | `app/workers/__main__.py` |
 | Administrator bootstrap | `python -m app.cli.bootstrap_admin` | `app/cli/bootstrap_admin.py` |
 | Demo data | `python -m app.cli.seed <step>` | `app/cli/seed/__main__.py` |
-| OpenAPI export for CI | `python -m app.cli.export_openapi` | `app/cli/export_openapi.py` |
+| OpenAPI export | `python -m app.cli.export_openapi` | `app/cli/export_openapi.py` |
 | Promotion latency report | `python -m app.cli.promotion_report [--since ISO-8601] [--session UUID]` | `app/cli/promotion_report.py` |
 
 ### 5.2 Layering rules
@@ -514,7 +418,7 @@ If publication fails after commit, the API response remains successful. Other cl
 - A participation command response carries its business result code from Section 8.5 in `meta.result`.
 - Every response includes `X-Request-ID`; a safe client-supplied value may be retained, otherwise the server creates one.
 - A response concerning one session includes `session_version` in `meta`. Multi-session responses carry `version` on every session or participation item, and the client tracks versions by `session_id`.
-- OpenAPI is generated by FastAPI and checked into CI as a contract artifact. Until the routes exist, [openapi.yaml](openapi.yaml) is the reviewed draft of this section; afterwards the generated document is compared against it.
+- OpenAPI is generated by FastAPI, and `tests/contract/test_openapi.py` checks it. [openapi.yaml](openapi.yaml) is the early draft of this section; the generated document is authoritative.
 
 Successful single-resource response:
 
@@ -1154,7 +1058,7 @@ Prometheus scrapes each worker Pod at `WORKER_METRICS_PORT` and path `/metrics`.
 
 Readiness fails when PostgreSQL is unavailable for the API or for workers. Redis loss does not remove API or worker Pods from service, because core writes and scans remain valid: the API answers `200` with status `degraded` and counts the failure in `redis_operation_failures_total`. The WebSocket gateway fails readiness while Redis is unavailable, because it can neither consume a ticket nor receive a message. The rate limiter waits at most one second for Redis before it uses the in-process fallback.
 
-Worker Deployments use the probe table above. API and WebSocket Deployments probe the same paths on their own HTTP port: liveness hits `/health/live`, and readiness and startup hit `/health/ready`. All Deployments use rolling updates, bounded termination grace periods, and resource requests and limits. API and WebSocket Deployments start with 1–3 replicas and a 60% CPU HPA target, then are adjusted from measured behavior.
+Worker Deployments use the probe table above. API and WebSocket Deployments probe the same paths on their own HTTP port: liveness hits `/health/live`, and readiness and startup hit `/health/ready`. All Deployments use rolling updates, bounded termination grace periods, and resource requests and limits. API and WebSocket Deployments scale between 2 and 3 replicas with a 60% CPU HPA target.
 
 ### 13.4 Connection budget
 
