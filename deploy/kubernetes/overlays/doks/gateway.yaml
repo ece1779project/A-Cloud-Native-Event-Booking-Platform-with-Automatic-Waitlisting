@@ -2,20 +2,22 @@ apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
   name: ticketbooking
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
 spec:
   gatewayClassName: cilium
   listeners:
     - name: http
       protocol: HTTP
       port: 80
-      hostname: events.example.com
+      hostname: 209.38.12.247.sslip.io
       allowedRoutes:
         namespaces:
           from: Same
     - name: https
       protocol: HTTPS
       port: 443
-      hostname: events.example.com
+      hostname: 209.38.12.247.sslip.io
       tls:
         mode: Terminate
         certificateRefs:
@@ -33,7 +35,7 @@ spec:
   parentRefs:
     - name: ticketbooking
       sectionName: http
-  hostnames: [events.example.com]
+  hostnames: [209.38.12.247.sslip.io]
   rules:
     - filters:
         - type: RequestRedirect
@@ -49,7 +51,7 @@ spec:
   parentRefs:
     - name: ticketbooking
       sectionName: https
-  hostnames: [events.example.com]
+  hostnames: [209.38.12.247.sslip.io]
   rules:
     - matches:
         - path:
@@ -69,7 +71,7 @@ spec:
   parentRefs:
     - name: ticketbooking
       sectionName: https
-  hostnames: [events.example.com]
+  hostnames: [209.38.12.247.sslip.io]
   rules:
     - matches:
         - path:
@@ -89,7 +91,7 @@ spec:
   parentRefs:
     - name: ticketbooking
       sectionName: https
-  hostnames: [events.example.com]
+  hostnames: [209.38.12.247.sslip.io]
   rules:
     - matches:
         - path:

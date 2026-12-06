@@ -4,11 +4,12 @@ The migration Job is intentionally excluded from the main Kustomizations.
 Run it and wait for completion before applying API, WebSocket, and worker
 Deployments.
 
-The checked-in host name and registry in the DOKS overlay are placeholders.
-Replace `events.example.com`, `registry.digitalocean.com/ticketbooking/app`,
-`registry.digitalocean.com/ticketbooking/frontend`,
-`registry.digitalocean.com/ticketbooking/backup`, and the Spaces endpoint and
-bucket in `backup-config` before deployment.
+The DOKS overlay is set to the live cluster: registry
+`registry.digitalocean.com/ece1779-ticketbooking`, host
+`209.38.12.247.sslip.io`, and Spaces bucket `ece1779-ticketbooking-backups`
+in `nyc3`. The host name is the load balancer IP on [sslip.io](https://sslip.io).
+If that IP changes, update the host name, `CORS_ALLOWED_ORIGINS`, and the
+certificate.
 
 ## Required secrets
 

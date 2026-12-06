@@ -11,14 +11,14 @@ resources:
 
 images:
   - name: ticketbooking-app
-    newName: registry.digitalocean.com/ticketbooking/app
-    newTag: latest
+    newName: registry.digitalocean.com/ece1779-ticketbooking/app
+    newTag: fd69d7e
   - name: ticketbooking-frontend
-    newName: registry.digitalocean.com/ticketbooking/frontend
-    newTag: latest
+    newName: registry.digitalocean.com/ece1779-ticketbooking/frontend
+    newTag: fd69d7e
   - name: ticketbooking-backup
-    newName: registry.digitalocean.com/ticketbooking/backup
-    newTag: latest
+    newName: registry.digitalocean.com/ece1779-ticketbooking/backup
+    newTag: fd69d7e
 
 patches:
   # Spaces in another region than the cluster. Bucket names are global: replace
@@ -32,7 +32,7 @@ patches:
         value: nyc3.digitaloceanspaces.com
       - op: replace
         path: /data/BACKUP_S3_BUCKET
-        value: ticketbooking-backups
+        value: ece1779-ticketbooking-backups
   - target:
       kind: ConfigMap
       name: ticketbooking-config
@@ -42,7 +42,7 @@ patches:
         value: doks
       - op: replace
         path: /data/CORS_ALLOWED_ORIGINS
-        value: https://events.example.com
+        value: https://209.38.12.247.sslip.io
       # The Gateway's Envoy connects from the Pod network: use the cluster's
       # --cluster-subnet. Login limits need the client address it forwards.
       - op: replace
