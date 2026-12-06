@@ -10,11 +10,11 @@ ECE1779 Final Report, Team 19
 | --- | --- | --- |
 | Jiawei Yin| **TODO** | **TODO** |
 | Jianye Zhou | 1009295638 | jianye.zhou@mail.utoronto.ca |
-| Yifeng He | **TODO** | **TODO** |
+| Yifeng He | 1004289726 | yifeng.he@mail.utoronto.ca |
 
 ## Video Demo
 
-**TODO: video URL**
+[Demo video](https://youtu.be/UXREc3udUj0)
 
 ## Motivation
 
