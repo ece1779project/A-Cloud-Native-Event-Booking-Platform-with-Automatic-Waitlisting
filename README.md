@@ -8,8 +8,8 @@ ECE1779 Final Report, Team 19
 
 | Name | Student number | Preferred email |
 | --- | --- | --- |
-| Jiawei (**TODO: full name**) | **TODO** | **TODO** |
-| Jianye Zhou | **TODO** | **TODO** |
+| Jiawei Yin| **TODO** | **TODO** |
+| Jianye Zhou | 1009295638 | jianye.zhou@mail.utoronto.ca |
 | Yifeng He | **TODO** | **TODO** |
 
 ## Video Demo
